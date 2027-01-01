@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <string>
 #include "../firmware/src/nmea.h"
+#include "../firmware/src/image.h"
 #include "../firmware/src/sun.h"
 #include "../firmware/src/touch.h"
 struct FileReader : Reader {
@@ -83,6 +84,14 @@ int main(int, char** v) {
     TapLogic t; int shorts = 0, holds = 0; auto run = [&](uint32_t a, uint32_t b, bool d) { for (; a < b; a += 15) { TapEvent e = t.update(d, 5, 6, a); shorts += e == TAP_SHORT; holds += e == TAP_HOLD; } };
     run(1000, 1200, true); run(1200, 1230, false); run(1230, 1300, true); run(1300, 1500, false); CHECK(shorts == 1 && !holds, "tap with bounce %d %d", shorts, holds);
     run(2000, 6000, true); run(6000, 6200, false); CHECK(shorts == 1 && holds == 1, "hold %d %d", shorts, holds); }
+  // update files
+  { struct Mem : Reader { std::string d; bool readAt(uint32_t o, void* p, uint32_t n) override { if (o + n > d.size()) return false; memcpy(p, d.data() + o, n); return true; } uint32_t size() override { return d.size(); } } f;
+    char v[24]; auto app = [&](const char* mark, size_t at) { f.d.assign(300000, 'x'); f.d[0] = (char)0xE9; f.d[32] = 0x32; f.d[33] = 0x54; f.d[34] = (char)0xCD; f.d[35] = (char)0xAB; f.d.replace(at, strlen(mark), mark); };
+    for (size_t at : {100u, 4090u, 8191u, 299970u}) { app("SPEEDSIGN-FW:1.0-beta5:", at); CHECK(checkImage(f, v, sizeof v, 1966080) == IMG_OK && !strcmp(v, "1.0-beta5"), "image at %zu: %s", at, v); }
+    app("SPEEDSIGN-FX:", 500); CHECK(checkImage(f, v, sizeof v, 1966080) == IMG_NOT_OURS, "someone else's firmware");
+    app("SPEEDSIGN-FW:1:", 500); CHECK(checkImage(f, v, sizeof v, 200000) == IMG_TOO_BIG, "too big");
+    f.d.assign(300000, (char)0xFF); f.d[0x1000] = (char)0xE9; CHECK(checkImage(f, v, sizeof v, 1966080) == IMG_FULL_FLASH, "full flash file");
+    f.d.assign(300000, 'P'); CHECK(checkImage(f, v, sizeof v, 1966080) == IMG_NOT_FIRMWARE, "a photo"); f.d = ""; CHECK(checkImage(f, v, sizeof v, 1966080) == IMG_UNREADABLE, "empty"); }
   // NMEA
   Gps g; bool got = false; auto send = [&](std::string b) { uint8_t c = 0; for (char x : b) c ^= x; char t[8]; sprintf(t, "*%02X\r\n", c); got = false; for (char x : "$" + b + t) if (x) got |= g.feed(x, 5); };
   send("GNGGA,203000.00,2854.00000,S,15324.03000,E,1,11,1.10,13.5,M,,M,,"); send("GNRMC,203000.00,A,2854.00000,S,15324.03000,E,32.397,90.0,311226,,,A,V");

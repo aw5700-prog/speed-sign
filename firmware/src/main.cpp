@@ -5,6 +5,7 @@
 #include <SPI.h>
 #include "board.h"
 #include "crash.h"
+#include "image.h"
 #include "menu.h"
 #include "nmea.h"
 #include "portal.h"
@@ -12,8 +13,13 @@
 #include "touch.h"
 #include "ui.h"
 #include "updater.h"
+#include "version.h"
+#include <Update.h>
+#include <esp_ota_ops.h>
 
-#define FW_VERSION "1.0-beta4"
+// A new firmware is on trial until it has run for 20 s. If it crashes or is switched off before then, the chip goes
+// back to the previous one by itself.
+extern "C" bool verifyRollbackLater() { return true; }
 
 static Display tft;
 static SPIClass sdSpi(VSPI);
@@ -88,10 +94,10 @@ static void logFix(const Fix& f, const Sign& s) {                         // one
   if (!logFile) {
     SD.mkdir("/log"); char p[40]; snprintf(p, sizeof p, "/log/%ld.csv", (long)f.utcMin);
     logFile = SD.open(p, FILE_WRITE); if (!logFile) { logging = false; return; }
-    logFile.println("utc_min,lat,lon,kmh,course,hdop,state,limit,school,osm,variable,assumed,road_dist_m,sats,accuracy_m,lines,misreads,light");
+    logFile.println("utc_min,lat,lon,kmh,course,hdop,state,limit,school,osm,variable,assumed,road_dist_m,sats,accuracy_m,lines,misreads");
   }
-  logFile.printf("%ld,%.6f,%.6f,%.1f,%.0f,%.1f,%d,%d,%d,%d,%d,%d,%.1f,%d,%d,%d,%lu,%d\n", (long)f.utcMin, f.lat / 1e6, f.lon / 1e6, f.kmh, f.course == f.course ? f.course : -1, f.hdop,
-                 s.state, s.limit, s.school, s.osm, s.variable, s.assumed, s.dist, gps.sats, gps.metres(f.ms), mapf.nRecs, (unsigned long)mapf.badReads, (int)analogRead(LIGHT_PIN));
+  logFile.printf("%ld,%.6f,%.6f,%.1f,%.0f,%.1f,%d,%d,%d,%d,%d,%d,%.1f,%d,%d,%d,%lu\n", (long)f.utcMin, f.lat / 1e6, f.lon / 1e6, f.kmh, f.course == f.course ? f.course : -1, f.hdop,
+                 s.state, s.limit, s.school, s.osm, s.variable, s.assumed, s.dist, gps.sats, gps.metres(f.ms), mapf.nRecs, (unsigned long)mapf.badReads);
   if (f.ms - flushed > 10000) { flushed = f.ms; logFile.flush(); }
 }
 
@@ -145,7 +151,7 @@ static void setBacklight() {
 }
 static void loadSettings() {
   view.bright = prefs.getInt("bright", 3); view.margin = prefs.getInt("margin", 2); view.advanced = prefs.getBool("adv", false);
-  logging = prefs.getBool("log", false);
+  logging = prefs.getBool("log", false); view.test = updater::testReleases = prefs.getBool("test", false); strcpy(view.version, FW_VERSION);
   if (prefs.getBool("wifiset", false)) { updater::ssid = prefs.getString("ssid", ""); updater::pass = prefs.getString("wpass", ""); }
   calibrated = prefs.getBytes("calib", &calib, sizeof calib) == sizeof calib && prefs.getInt("calway", 0) / 2 == way / 2;
   uint64_t id = ESP.getEfuseMac(); snprintf(unit, sizeof unit, "%02X%02X", (unsigned)(id >> 32) & 255, (unsigned)(id >> 40) & 255);
@@ -177,7 +183,6 @@ static void fillView() {
   view.row("Last map check", phase == DONE ? "Up to date" : phase == FAILED ? (*why ? why : "Skipped") : phase == IDLE ? "Not yet" : "Busy", phase == DONE ? GREEN : phase == FAILED ? AMBER : WHITE);
   snprintf(t, sizeof t, "%lu h %02lu min", (unsigned long)now / 3600000, (unsigned long)now / 60000 % 60); view.row("Running for", t);
   view.row("Last start", crash::why(), crash::abnormal() ? AMBER : WHITE);
-  snprintf(t, sizeof t, "%d", (int)analogRead(LIGHT_PIN)); view.row("Light reading", t);
 }
 static void open(menu::Page p) {
   if (page == menu::PHONE && p != menu::PHONE) { portal::end(); crash::net(0); }
@@ -211,6 +216,60 @@ static void calibrate() {
   delay(1800); open(menu::CLOSED);
 }
 
+// Installs /update.bin from the card into the spare slot. Losing power part way is harmless: the running program is
+// untouched and the file is still there to try again.
+static void installFromCard() {
+  const String before = prefs.getString("fwold", "");
+  if (before.length()) {
+    prefs.remove("fwold");
+    if (before == FW_VERSION) { ui::message(tft, "Update did not work", "The old version is back"); Serial.println("firmware: rolled back"); delay(5000); }
+    else { ui::message(tft, "Updated", "version " FW_VERSION); delay(2500); }
+  }
+  if (!SD.exists("/update.bin")) return;
+  struct FileReader : Reader {
+    File f;
+    bool readAt(uint32_t o, void* d, uint32_t n) override { return f && f.seek(o) && f.read((uint8_t*)d, n) == n; }
+    uint32_t size() override { return f ? f.size() : 0; }
+  } r;
+  r.f = SD.open("/update.bin", FILE_READ);
+  const esp_partition_t* slot = esp_ota_get_next_update_partition(nullptr);
+  static char ver[24]; static const char* const bad[] = {"", "File cannot be read", "Use update.bin, not full", "Not a firmware file", "Not for this sign", "Too big"};
+  ImageKind kind = slot ? checkImage(r, ver, sizeof ver, slot->size) : IMG_TOO_BIG;
+  const char* err = kind == IMG_OK ? nullptr : bad[kind];
+  if (!err && !strcmp(ver, FW_VERSION)) { r.f.close(); SD.remove("/update.done"); SD.rename("/update.bin", "/update.done"); return; }   // already on it
+  Serial.printf("firmware: update.bin is %s\n", err ? err : ver);
+  if (!err) {
+    char t[40]; snprintf(t, sizeof t, "Installing %s", ver); ui::message(tft, t, "Please leave the power on");
+    const uint32_t size = r.size(); static uint8_t buf[4096];
+    if (!Update.begin(size)) err = "Cannot start";
+    for (uint32_t at = 0; !err && at < size; at += sizeof buf) {
+      uint32_t n = min((uint32_t)sizeof buf, size - at);
+      if (!r.readAt(at, buf, n)) err = "Card error"; else if (Update.write(buf, n) != n) err = "Write failed";
+      tft.fillRect(20, 220, (int)((uint64_t)(at + n) * 200 / size), 12, ui::BLUE);
+    }
+    if (err) Update.abort(); else if (!Update.end(true)) err = "File is damaged";
+  }
+  r.f.close();
+  if (err) {
+    SD.remove("/update.bad"); SD.rename("/update.bin", "/update.bad");
+    ui::message(tft, "Update not installed", err); Serial.printf("firmware: not installed: %s\n", err); delay(5000); return;
+  }
+  SD.remove("/update.done"); SD.rename("/update.bin", "/update.done");     // so it is never installed twice
+  prefs.putString("fwold", FW_VERSION);
+  ui::message(tft, "Installed", "Restarting"); delay(1200); ESP.restart();
+}
+static void firmwarePage() {                                              // keeps the page's message up to date
+  static updater::Fw was = updater::FW_IDLE; static int pct = -1; using namespace updater;
+  if (page != menu::FIRMWARE) { was = FW_IDLE; return; }
+  const int p = phase == DOWNLOADING ? percent / 5 * 5 : -1;
+  if (fw == was && p == pct) return;
+  was = fw; pct = p;
+  if (fw == FW_BUSY && p >= 0) snprintf(view.note, sizeof view.note, "Downloading %d%%", p);
+  else snprintf(view.note, sizeof view.note, "%s", fw == FW_BUSY ? "Checking" : fw == FW_READY ? "Downloaded. Restarting" : fw == FW_CURRENT ? "Already up to date" : fw == FW_FAILED ? fwWhy : "");
+  open(menu::FIRMWARE);
+  if (fw == FW_READY) { delay(1500); ESP.restart(); }
+}
+
 static void startPhoneSetup() {
   if (updater::busy()) { snprintf(view.note, sizeof view.note, "Busy. Try again in a minute."); open(menu::WIFI); view.note[0] = 0; return; }
   ui::message(tft, "One moment", "Looking for networks"); crash::net(5);
@@ -222,7 +281,7 @@ static void act(menu::Action a) {
   using namespace menu;
   switch (a) {
     case CLOSE: open(CLOSED); break;
-    case BACK: open(page == STATUS_PAGE ? CLOSED : page == PHONE ? WIFI : MAIN); break;
+    case BACK: view.note[0] = 0; open(page == STATUS_PAGE ? CLOSED : page == FIRMWARE ? ADVANCED : page == PHONE ? WIFI : MAIN); break;
     case GO_BRIGHT: open(BRIGHT); break;
     case GO_WIFI: open(WIFI); break;
     case GO_STATUS: open(STATUS_PAGE); break;
@@ -240,13 +299,19 @@ static void act(menu::Action a) {
     case LOG: logging = !logging; prefs.putBool("log", logging); if (!logging && logFile) logFile.close(); open(ADVANCED); break;
     case MARGIN: view.margin = view.margin == 0 ? 2 : view.margin == 2 ? 5 : view.margin == 5 ? 10 : 0; prefs.putInt("margin", view.margin); open(ADVANCED); break;
     case CALIBRATE: calibrate(); break;
+    case GO_FIRMWARE: view.note[0] = 0; if (!updater::busy()) updater::fw = updater::FW_IDLE; open(FIRMWARE); break;
+    case CHANNEL: view.test = updater::testReleases = !view.test; prefs.putBool("test", view.test); open(FIRMWARE); break;
+    case CHECK_FW:
+      if (!updater::ssid.length() || !sdOk || updater::busy()) { snprintf(view.note, sizeof view.note, !sdOk ? "No SD card" : updater::busy() ? "Busy. Try again in a minute." : "Set up Wi-Fi first"); open(FIRMWARE); }
+      else { crash::wifiStarting(prefs); updater::start(0, true); }
+      break;
     default: break;
   }
 }
 static void touchScreen() {
   static uint32_t last = 0; const uint32_t now = millis();
   const bool driving = gpsNow() && gps.fix.kmh > 8;
-  if (page != menu::CLOSED && (driving || now - pageSince > (page == menu::PHONE ? 300000u : page == menu::STATUS_PAGE ? 180000u : 45000u))) open(menu::CLOSED);
+  if (page != menu::CLOSED && (driving || now - pageSince > (page == menu::PHONE || (page == menu::FIRMWARE && updater::busy()) ? 300000u : page == menu::STATUS_PAGE ? 180000u : 45000u))) open(menu::CLOSED);
   portal::loop();
   if (portal::done()) {
     updater::ssid = portal::newSsid; updater::pass = portal::newPass;
@@ -294,8 +359,8 @@ void setup() {
   prefs.begin("sign"); way = prefs.getInt("way", 0) & 3;
   crash::at(crash::L_SCREEN);
   tft.init(); tft.setRotation(order[way]); loadSettings(); setBacklight(); tft.fillScreen(0);
-  touch::begin(); analogSetPinAttenuation(LIGHT_PIN, ADC_0db);
-  Serial.printf("\nspeed sign firmware %s, unit %s\n", FW_VERSION, unit);
+  touch::begin();
+  Serial.printf("\n%s unit %s\n", "SPEEDSIGN-FW:" FW_VERSION ":", unit);
   ui::message(tft, "Speed sign", "version " FW_VERSION); ui::label(tft, "A driver's aid only.", 230, ui::WHITE, ui::BLACK); ui::label(tft, "Obey the posted signs.", 252, ui::WHITE, ui::BLACK);
   const uint32_t splash = millis();
   Serial.printf("screen %dx%d\n", (int)tft.width(), (int)tft.height());
@@ -303,6 +368,7 @@ void setup() {
   sdSpi.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
   sdOk = SD.begin(SD_CS, sdSpi, 20000000, "/sd", 6);
   reportRestart();
+  if (sdOk) installFromCard();
   crash::at(crash::L_MAP);
   if (sdOk) { readConfig(); openBestMap(); } else ui::message(tft, "NO SD CARD", "map and updates off");
   if (!sdOk) { delay(2500); tft.fillScreen(0); }
@@ -339,9 +405,11 @@ void loop() {
   }
   const bool have = lastFix && now - lastFix < 3000;
   if (!have && matcher.sign().state != S_NOFIX) matcher.lost();
-  if (updater::phase == updater::READY && !updater::busy()) { crash::at(crash::L_SWAP); swapMap(); }
+  if (updater::phase == updater::READY && !updater::busy() && !updater::doingFw) { crash::at(crash::L_SWAP); swapMap(); }
   button();
-  touchScreen();
+  touchScreen(); firmwarePage();
+  static bool settled = false;
+  if (!settled && now > 20000) { settled = true; if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) Serial.println("firmware: running well, keeping it"); }
   static uint32_t lastLight = 0; if (now - lastLight > 250) { lastLight = now; setBacklight(); }
 
   crash::at(crash::L_IDLE);
@@ -364,7 +432,7 @@ void loop() {
   static ui::Bar lastBar; ui::Bar b;
   b.data = gps.lastOk && now - gps.lastOk < 3000; b.fix = have; b.sats = gps.sats; b.metres = gps.metres(now);
   b.wifi = updater::linked() ? ui::WIFI_YES : updater::phase == updater::CONNECTING ? ui::WIFI_JOINING : ui::WIFI_NO;
-  b.map = updater::phase == updater::DOWNLOADING ? ui::MAP_LOADING : !mapf.ok ? ui::MAP_NONE : s.calUnknown || updater::phase == updater::FAILED ? ui::MAP_WARN
+  b.map = updater::phase == updater::DOWNLOADING && !updater::doingFw ? ui::MAP_LOADING : !mapf.ok ? ui::MAP_NONE : s.calUnknown || updater::phase == updater::FAILED ? ui::MAP_WARN
         : mapMonths() >= 6 ? ui::MAP_OLD : updater::phase == updater::DONE ? ui::MAP_CURRENT : ui::MAP_LOADED;
   b.percent = b.map == ui::MAP_LOADING ? updater::percent : b.map == ui::MAP_OLD ? mapMonths() : 0;
   if (redraw || !(b == lastBar)) { ui::bar(tft, b); lastBar = b; }

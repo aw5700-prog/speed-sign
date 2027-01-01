@@ -32,7 +32,6 @@
 #define TOUCH_MISO 39
 #define TOUCH_CS 33
 #define TOUCH_IRQ 36
-#define LIGHT_PIN 34             // light sensor on the front
 #define BUTTON_PIN 0             // BOOT
 
 class Display : public lgfx::LGFX_Device {

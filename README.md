@@ -31,11 +31,11 @@ while joining. Wi-Fi turns off once you have been driving for a few seconds.
 ## Set up
 
 1. Put these files in a new **public** GitHub repository, and allow Actions under the repository's Actions tab.
-2. Run the **Firmware** workflow, then download `speed-sign-firmware` from its page.
+2. Run the **Firmware** workflow. It publishes `speed-sign-VERSION.bin` on the Releases page.
 3. Run the **Map** workflow. It publishes `map.bin` as a release, and repeats every Sunday.
 4. Format a microSD card as FAT32. Copy `docs/config-example.txt` to it as `config.txt` and fill it in. Also copy
    `map.bin` from the release (or leave it out, and the sign will download it).
-5. Flash `speed-sign.bin` at address `0x0`, or run `pio run -d firmware -t upload`.
+5. Flash `speed-sign-VERSION.bin` at address `0x0`, or run `pio run -d firmware -t upload`.
 
 | GPS | CYD connector CN1 |
 |---|---|
@@ -58,6 +58,19 @@ status page. Menus are locked above 8 km/h.
 
 The BOOT button still works without touch: short press turns the picture, holding it for 2 seconds checks for a new map.
 The sign also checks about 10 seconds after every start.
+
+## Updating the firmware
+
+Maps update by themselves. Firmware never does: someone has to ask for it.
+
+- **Over Wi-Fi:** Advanced, Firmware, Check for update. "Releases" chooses stable or test versions.
+- **By SD card:** copy `update.bin` from the Releases page to the top folder of the card and switch on.
+
+The new version goes into a spare slot beside the old one and is on trial for its first 20 seconds. If it crashes or loses
+power in that time, the sign goes back to the old version by itself. Settings and the map are kept.
+
+To publish: raise both lines in `firmware/src/version.h` and push. That makes a test release. Run the Firmware workflow
+with "stable" ticked to release it to everyone.
 
 ## If it restarts
 

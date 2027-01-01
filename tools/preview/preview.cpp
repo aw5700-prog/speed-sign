@@ -21,12 +21,12 @@ int main() {
     fclose(f);
   }
   // menus: draw each page, and check every button does what it says
-  menu::View v; strcpy(v.wifi, "Home Wi-Fi"); strcpy(v.apName, "SpeedSign-59C0"); strcpy(v.apPass, "40718253");
+  menu::View v; strcpy(v.wifi, "Home Wi-Fi"); strcpy(v.version, "1.0-beta5"); strcpy(v.apName, "SpeedSign-59C0"); strcpy(v.apPass, "40718253");
   v.row("Unit", "59C0, version 1.0"); v.row("GPS", "Good, 12 sats, 1 m", ui::GREEN); v.row("SD card", "Good", ui::GREEN); v.row("Map date", "1 Jan 2027", ui::GREEN); v.row("School dates to", "28 Jan 2028");
-  v.row("Wi-Fi", "Connected", ui::BLUE); v.row("Last map check", "Up to date", ui::GREEN); v.row("Running for", "0 h 42 min"); v.row("Last start", "POWER ON"); v.row("Light reading", "118");
+  v.row("Wi-Fi", "Connected", ui::BLUE); v.row("Last map check", "Up to date", ui::GREEN); v.row("Running for", "0 h 42 min"); v.row("Last start", "POWER ON");
   int bad = 0;
-  for (int k = 1; k <= 7; k++) {
-    menu::Page p = k == 7 ? menu::MAIN : (menu::Page)k; v.advanced = k == 7;
+  for (int k = 1; k <= 8; k++) {
+    menu::Page p = k == 8 ? menu::MAIN : (menu::Page)k; v.advanced = k == 8;
     lgfx::LGFX_Sprite g; g.setColorDepth(16); g.createSprite(240, 320); menu::draw(g, p, v);
     const menu::Item* it; int n = menu::items(p, v, it); int prev = 40;
     for (int i = 0; i < n; i++) { int y, h; menu::box(p, n, i, y, h); if (y < prev || y + h > 320 || h < 34 || menu::hit(p, v, 120, y + h / 2) != it[i].action) { printf("menu page %d button %d is wrong (y %d h %d)\n", k, i, y, h); bad = 1; } prev = y + h; }
