@@ -69,6 +69,7 @@ static void setupGps() {
   Serial2.begin(GPS_BAUD, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
   delay(100);
   ubxSet(0x209100C5, 0, 1); ubxSet(0x209100C0, 0, 1); ubxSet(0x209100CA, 0, 1); ubxSet(0x209100B1, 0, 1);   // GSV GSA GLL VTG off
+  ubxSet(0x209100D4, 1, 1);                                                                                // GST: accuracy estimate
   ubxSet(0x30210001, 200, 2);                                                                              // 200 ms
 }
 
@@ -79,10 +80,10 @@ static void logFix(const Fix& f, const Sign& s) {                         // one
   if (!logFile) {
     SD.mkdir("/log"); char p[40]; snprintf(p, sizeof p, "/log/%ld.csv", (long)f.utcMin);
     logFile = SD.open(p, FILE_WRITE); if (!logFile) { logging = false; return; }
-    logFile.println("utc_min,lat,lon,kmh,course,hdop,state,limit,school,osm,variable,assumed,road_dist_m");
+    logFile.println("utc_min,lat,lon,kmh,course,hdop,state,limit,school,osm,variable,assumed,road_dist_m,sats,accuracy_m,lines,misreads");
   }
-  logFile.printf("%ld,%.6f,%.6f,%.1f,%.0f,%.1f,%d,%d,%d,%d,%d,%d,%.1f\n", (long)f.utcMin, f.lat / 1e6, f.lon / 1e6, f.kmh, f.course == f.course ? f.course : -1, f.hdop,
-                 s.state, s.limit, s.school, s.osm, s.variable, s.assumed, s.dist);
+  logFile.printf("%ld,%.6f,%.6f,%.1f,%.0f,%.1f,%d,%d,%d,%d,%d,%d,%.1f,%d,%d,%d,%lu\n", (long)f.utcMin, f.lat / 1e6, f.lon / 1e6, f.kmh, f.course == f.course ? f.course : -1, f.hdop,
+                 s.state, s.limit, s.school, s.osm, s.variable, s.assumed, s.dist, gps.sats, gps.metres(f.ms), mapf.nRecs, (unsigned long)mapf.badReads);
   if (f.ms - flushed > 10000) { flushed = f.ms; logFile.flush(); }
 }
 
@@ -159,6 +160,7 @@ void loop() {
     static bool first = true;
     if (first || t2 - t0 > 150) Serial.printf("%s: match %lu ms (%lu card reads, %d lines), log %lu ms\n", first ? "first fix" : "slow", (unsigned long)(t1 - t0),
                                               (unsigned long)(mapf.reads - r0), mapf.nRecs, (unsigned long)(t2 - t1));
+    if (first) { const Sign& q = matcher.sign(); Serial.printf("sign: state %d, limit %d, variable %d, school %d, osm %d, road %.0f m away\n", q.state, q.limit, q.variable, q.school, q.osm, q.dist); }
     first = false;
     break;
   }
@@ -178,8 +180,18 @@ void loop() {
   if (redraw || v != lastV || lim != lastOver) { ui::speed(tft, have, gps.fix.kmh, lim); lastV = v; lastOver = lim; }
   static uint16_t lastCorner = 1; uint16_t c = s.school ? ((now / 500) & 1 ? ui::AMBER : ui::BLACK) : 0;
   if (s.school && (redraw || c != lastCorner)) { ui::corners(tft, c); lastCorner = c; }
-  static uint16_t lastDot = 1;
-  uint16_t dot = updater::phase == updater::DOWNLOADING ? 0x3D1F : !mapf.ok || s.calUnknown ? ui::AMBER : updater::phase == updater::FAILED ? ui::GREY : ui::BLACK;
-  if (redraw || dot != lastDot) { ui::dot(tft, dot); lastDot = dot; }
+  // off once we are really moving, or once the access point has gone
+  static uint32_t fastSince = 0;
+  if (have && gps.fix.kmh > 15) { if (!fastSince) fastSince = now; } else fastSince = 0;
+  if (!updater::busy() && fastSince && now - fastSince > 5000) updater::wifiOff();
+
+  static ui::Bar lastBar; ui::Bar b;
+  b.data = gps.lastOk && now - gps.lastOk < 3000; b.fix = have; b.sats = gps.sats; b.metres = gps.metres(now);
+  b.wifi = updater::linked() ? ui::WIFI_YES : updater::phase == updater::CONNECTING ? ui::WIFI_JOINING : ui::WIFI_NO;
+  b.map = updater::phase == updater::DOWNLOADING ? ui::MAP_LOADING : !mapf.ok ? ui::MAP_NONE : s.calUnknown || updater::phase == updater::FAILED ? ui::MAP_WARN
+        : updater::phase == updater::DONE ? ui::MAP_CURRENT : ui::MAP_LOADED;
+  b.percent = b.map == ui::MAP_LOADING ? updater::percent : 0;
+  if (redraw || !(b == lastBar)) { ui::bar(tft, b); lastBar = b; }
+  static uint32_t lastBad = 0; if (mapf.badReads != lastBad) { lastBad = mapf.badReads; Serial.printf("card misread, %lu so far\n", (unsigned long)lastBad); }
   redraw = false;
 }

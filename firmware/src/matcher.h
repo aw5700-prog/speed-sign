@@ -58,7 +58,7 @@ class Matcher {
     s.limit = r.speed;
     if (other - best < 3.0f) {                                             // two roads fit equally well
       if (cur.state == S_OK && !cur.school && (cur.limit == oLimit || cur.limit == r.speed)) { Sign k = cur; k.dist = s.dist; k.caution = false; s = k; }
-      else { s.state = S_UNSURE; s.limit = 0; return s; }
+      else { Sign u; u.state = S_UNSURE; u.dist = s.dist; return u; }
     }
     s.state = s.limit ? S_OK : S_NOLIMIT;
     school(f, py, px, kx, s);

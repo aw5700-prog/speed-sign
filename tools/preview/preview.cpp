@@ -15,7 +15,7 @@ int main() {
   t[6] = {"nogps", false, 0, Sign()};
   for (auto& x : t) {
     lgfx::LGFX_Sprite g; g.setColorDepth(16); if (!g.createSprite(240, 320)) return 1;
-    g.fillScreen(0); ui::speed(g, x.fix, x.v, x.s.state == S_OK ? x.s.limit : 0); ui::sign(g, x.s); if (x.s.school) ui::corners(g, ui::AMBER);
+    g.fillScreen(0); ui::speed(g, x.fix, x.v, x.s.state == S_OK ? x.s.limit : 0); ui::sign(g, x.s); { ui::Bar b; int i = &x - t; b.data = i != 6; b.fix = x.fix; b.sats = i == 5 ? 5 : 12; b.metres = i == 5 ? 9 : 2; b.map = i == 1 ? ui::MAP_LOADED : i == 2 ? ui::MAP_LOADED : i == 3 ? ui::MAP_LOADING : ui::MAP_CURRENT; b.percent = 45; b.wifi = i == 1 || i == 2 ? ui::WIFI_NO : i == 6 ? ui::WIFI_JOINING : ui::WIFI_YES; ui::bar(g, b); } if (x.s.school) ui::corners(g, ui::AMBER);
     char p[64]; snprintf(p, 64, "%s.ppm", x.n); FILE* f = fopen(p, "wb"); fprintf(f, "P6 240 320 255\n");
     for (int y = 0; y < 320; y++) for (int i = 0; i < 240; i++) { auto c = g.readPixelRGB(i, y); uint8_t b[3] = {c.r, c.g, c.b}; fwrite(b, 1, 3, f); }
     fclose(f);

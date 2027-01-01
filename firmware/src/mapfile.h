@@ -27,7 +27,7 @@ struct MapFile {
   // Keys met in the first steps of the search are remembered, and the last steps read one block, because every
   // jump around a large file on an SD card is slow.
   static const int MEMO = 1023, BLOCK = 64;
-  uint32_t memo[MEMO]; uint32_t blk[BLOCK * 3]; uint32_t reads = 0;
+  uint32_t memo[MEMO]; uint32_t blk[BLOCK * 3]; uint32_t reads = 0, badReads = 0;
 
   bool open(Reader* r) {
     ok = false; nRecs = 0; cellKey = 0xFFFFFFFF; rd = r; memset(memo, 0xFF, sizeof memo);
@@ -35,6 +35,15 @@ struct MapFile {
     if (h.size != r->size() || h.nSched > MAX_SCHED) return false;
     if (!recs) recs = new Rec[MAX_RECS];
     return ok = true;
+  }
+  // A card misread must never turn into a limit on the screen
+  bool sane(int n) const {
+    for (int i = 0; i < n; i++) {
+      const Rec& r = recs[i];
+      if (r.flags > 31 || (r.speed && (r.speed < 5 || r.speed > 130)) || r.sched >= h.nSched || ((r.flags & F_SCHOOL) != 0) != (r.sched != 0)) return false;
+      if (r.y1 < -5701 || r.y1 > 5701 || r.x1 < -5701 || r.x1 > 5701 || r.y2 < -5701 || r.y2 > 5701 || r.x2 < -5701 || r.x2 > 5701) return false;
+    }
+    return true;
   }
   bool fail() { cellKey = 0xFFFFFFFF; nRecs = 0; return false; }
   // Load the cell under this position. Each cell carries a 70 m margin, so one is enough.
@@ -62,7 +71,8 @@ struct MapFile {
       const uint32_t* e = blk + i * 3;
       if (e[0] != key) continue;
       reads++;
-      if (e[2] > (uint32_t)MAX_RECS || !rd->readAt(e[1], recs, e[2] * 12)) return fail();
+      if (e[2] > (uint32_t)MAX_RECS) { badReads++; return fail(); }
+      if (!rd->readAt(e[1], recs, e[2] * 12) || !sane(e[2])) { badReads++; return fail(); }   // tried again on the next fix
       nRecs = e[2]; break;
     }
     cellKey = key;

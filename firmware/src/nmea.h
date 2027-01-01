@@ -5,7 +5,7 @@
 
 struct Gps {
   char b[128]; int n = 0; bool over = false;
-  int quality = 0, sats = 0; float hdop = 9.9f; Fix fix{}; uint32_t lastOk = 0, good = 0, bad = 0;
+  int quality = 0, sats = 0; float hdop = 9.9f, sigma = 0; uint32_t sigmaMs = 0; Fix fix{}; uint32_t lastOk = 0, good = 0, bad = 0;
 
   static int hex(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
   static int32_t deg(const char* s, char h) {                              // ddmm.mmmmm -> micro-degrees
@@ -32,6 +32,10 @@ struct Gps {
     if (!strcmp(f[0] + 2, "GGA") && k > 8) {
       quality = atoi(f[6]); sats = atoi(f[7]); hdop = *f[8] ? atof(f[8]) : 9.9f; return false;
     }
+    if (!strcmp(f[0] + 2, "GST") && k > 7) {                               // the receiver's own error estimate
+      if (*f[6] && *f[7]) { sigma = hypot(atof(f[6]), atof(f[7])); sigmaMs = ms; }
+      return false;
+    }
     if (strcmp(f[0] + 2, "RMC") || k < 10) return false;
     if (strlen(f[1]) >= 6 && strlen(f[9]) >= 6) {
       fix.year = 2000 + two(f[9] + 4);
@@ -41,5 +45,10 @@ struct Gps {
     fix.lat = deg(f[3], *f[4]); fix.lon = deg(f[5], *f[6]);
     fix.kmh = atof(f[7]) * 1.852f; fix.course = *f[8] ? atof(f[8]) : NAN; fix.hdop = hdop; fix.ms = ms;
     return true;
+  }
+  // Likely position error in metres: the receiver's figure if it sends one, otherwise estimated from HDOP
+  int metres(uint32_t now) const {
+    float m = sigmaMs && now - sigmaMs < 3000 ? sigma : hdop * 2.5f;
+    return m < 1 ? 1 : m > 999 ? 999 : (int)ceilf(m);
   }
 };

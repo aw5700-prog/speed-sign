@@ -33,7 +33,8 @@ static String field(const String& s, const char* key) {
 }
 static const char* run() {
   phase = CONNECTING; crash::net(1);
-  WiFi.mode(WIFI_STA); WiFi.setTxPower(WIFI_POWER_15dBm); WiFi.begin(ssid.c_str(), pass.c_str());   // gentler on the 3.3 V supply
+  if (WiFi.status() != WL_CONNECTED) { WiFi.mode(WIFI_STA); WiFi.setTxPower(WIFI_POWER_15dBm); WiFi.begin(ssid.c_str(), pass.c_str());   // gentler on the 3.3 V supply
+  }
   for (int i = 0; i < 100 && WiFi.status() != WL_CONNECTED; i++) delay(200);
   if (WiFi.status() != WL_CONNECTED) { Serial.printf("wifi: not joined, status %d\n", (int)WiFi.status()); return "no Wi-Fi"; }
   WiFi.setSleep(false);
@@ -98,11 +99,13 @@ static void body(void*) {
   enableCore0WDT();
   Serial.printf("update task: %u bytes of stack unused, %u heap free\n", (unsigned)uxTaskGetStackHighWaterMark(nullptr), (unsigned)ESP.getFreeHeap());
   crash::net(4);
-  WiFi.disconnect(true); WiFi.mode(WIFI_OFF);
+  if (WiFi.status() != WL_CONNECTED) { WiFi.disconnect(true); WiFi.mode(WIFI_OFF); }   // if joined, stay on until we drive off
   crash::net(0); finished = true;
   if (e) { why = e; phase = FAILED; Serial.printf("update: %s\n", e); } else if (phase != READY) { phase = DONE; Serial.println("update: map is current"); }
   task = nullptr; vTaskDelete(nullptr);
 }
+static bool linked() { return WiFi.getMode() != WIFI_OFF && WiFi.status() == WL_CONNECTED; }
+static void wifiOff() { if (WiFi.getMode() != WIFI_OFF) { WiFi.disconnect(true); WiFi.mode(WIFI_OFF); Serial.println("wifi: off, driving"); } }
 static bool busy() { return task != nullptr; }
 static void start(uint32_t have) {
   if (busy() || phase == READY || !ssid.length() || repo.indexOf('/') < 1) return;

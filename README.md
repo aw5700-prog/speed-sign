@@ -16,7 +16,11 @@ updates its own map over Wi-Fi.
 | "VARIABLE" | Electronic signs: the number may be wrong |
 | Dashes | No limit known, or unsure which road you are on |
 | Red speed | More than 2 km/h over |
-| Top left dot | Blue: downloading. Amber: map missing or school calendar out of date. Grey: last update check failed |
+
+**Status bar**, left to right: satellites in use; likely position error in metres; map; Wi-Fi.
+`MAP` is green when checked against GitHub since starting, grey when loaded but not checked, blue with a percentage while
+downloading, amber if the last check failed or the school calendar has run out. The Wi-Fi fan is blue when connected, amber
+while joining. Wi-Fi turns off once you have been driving for a few seconds.
 
 ## Coverage
 

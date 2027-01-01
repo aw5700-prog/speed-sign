@@ -72,6 +72,7 @@ int main(int, char** v) {
   Gps g; bool got = false; auto send = [&](std::string b) { uint8_t c = 0; for (char x : b) c ^= x; char t[8]; sprintf(t, "*%02X\r\n", c); got = false; for (char x : "$" + b + t) if (x) got |= g.feed(x, 5); };
   send("GNGGA,203000.00,2854.00000,S,15324.03000,E,1,11,1.10,13.5,M,,M,,"); send("GNRMC,203000.00,A,2854.00000,S,15324.03000,E,32.397,90.0,311226,,,A,V");
   CHECK(got && g.fix.lat == -28900000 && g.fix.lon == 153400500 && fabsf(g.fix.kmh - 60) < .01f && g.fix.utcMin == utc(2026, 12, 31, 20, 30) && g.sats == 11, "NMEA");
+  CHECK(g.metres(5) == 3, "accuracy from HDOP %d", g.metres(5)); send("GNGST,203000.00,20,,,,1.2,1.6,3.0"); CHECK(g.metres(5) == 2, "accuracy from GST %d", g.metres(5));
   for (char x : std::string("$GNRMC,203000.00,A,2854.0,S,15324.0,E,32,90,311226,,,A*00\n")) got = g.feed(x, 5);
   CHECK(!got && g.bad == 1, "bad checksum accepted");
   delete[] m.recs; fclose(r.f);
