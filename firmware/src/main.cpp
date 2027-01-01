@@ -13,7 +13,7 @@
 #include "ui.h"
 #include "updater.h"
 
-#define FW_VERSION "1.0-beta1"
+#define FW_VERSION "1.0-beta2"
 
 static Display tft;
 static SPIClass sdSpi(VSPI);
@@ -256,6 +256,8 @@ static void touchScreen() {
   if (now - last < 15) return;
   last = now;
   float rx, ry; bool down = touch::raw(rx, ry);
+  static uint32_t told = 0;                                               // fault finding: say what the touch panel reports
+  if ((down || touch::lastZ > 150) && now - told > 400) { told = now; Serial.printf("touch: %s, pressure %d, raw %.0f,%.0f, %s\n", down ? "pressed" : "too light", touch::lastZ, rx, ry, calibrated ? "calibrated" : "not calibrated"); }
   TapEvent e = taps.update(down, rx, ry, now);
   if (e == TAP_NONE || driving) return;                                   // menus are locked while moving
   if (!calibrated) { if (e == TAP_SHORT) calibrate(); return; }
@@ -290,6 +292,9 @@ void setup() {
   crash::at(crash::L_SCREEN);
   tft.init(); tft.setRotation(order[way]); loadSettings(); setBacklight(); tft.fillScreen(0);
   touch::begin(); analogSetPinAttenuation(LIGHT_PIN, ADC_0db);
+  Serial.printf("\nspeed sign firmware %s, unit %s\n", FW_VERSION, unit);
+  ui::message(tft, "Speed sign", "version " FW_VERSION); ui::label(tft, "A driver's aid only.", 230, ui::WHITE, ui::BLACK); ui::label(tft, "Obey the posted signs.", 252, ui::WHITE, ui::BLACK);
+  const uint32_t splash = millis();
   Serial.printf("screen %dx%d\n", (int)tft.width(), (int)tft.height());
   crash::at(crash::L_SD);
   sdSpi.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
@@ -300,6 +305,8 @@ void setup() {
   if (!sdOk) { delay(2500); tft.fillScreen(0); }
   crash::at(crash::L_GPS);
   setupGps();
+  while (millis() - splash < 2500) delay(10);
+  tft.fillScreen(0); redraw = true;
   if (!crash::wifiAllowed(prefs)) { Serial.println("Wi-Fi check skipped: it was running at the last restart. Hold BOOT to try it."); updater::phase = updater::FAILED; }
 }
 

@@ -45,22 +45,23 @@ namespace touch {
 static uint16_t xfer(uint8_t cmd) {
   for (int i = 7; i >= 0; i--) { digitalWrite(TOUCH_MOSI, (cmd >> i) & 1); digitalWrite(TOUCH_CLK, 1); delayMicroseconds(1); digitalWrite(TOUCH_CLK, 0); delayMicroseconds(1); }
   uint16_t v = 0;
-  for (int i = 0; i < 16; i++) { digitalWrite(TOUCH_CLK, 1); delayMicroseconds(1); digitalWrite(TOUCH_CLK, 0); delayMicroseconds(1); v = v << 1 | digitalRead(TOUCH_MISO); }
+  for (int i = 0; i < 16; i++) { digitalWrite(TOUCH_CLK, 1); delayMicroseconds(1); v = v << 1 | digitalRead(TOUCH_MISO); digitalWrite(TOUCH_CLK, 0); delayMicroseconds(1); }   // read while the clock is high
   return (v >> 3) & 0xFFF;
 }
 static void begin() {
   pinMode(TOUCH_CS, OUTPUT); digitalWrite(TOUCH_CS, 1); pinMode(TOUCH_CLK, OUTPUT); digitalWrite(TOUCH_CLK, 0); pinMode(TOUCH_MOSI, OUTPUT); pinMode(TOUCH_MISO, INPUT);
 }
+static int lastZ = 0;                                                      // pressure, for fault finding
 // true while pressed firmly enough to give a steady reading
 static bool raw(float& x, float& y) {
   digitalWrite(TOUCH_CS, 0);
-  int z = xfer(0xB1) + 4095 - xfer(0xC1); bool ok = z > 500; int sx = 0, sy = 0, lox = 4095, hix = 0, loy = 4095, hiy = 0;
+  int z = xfer(0xB1) + 4095 - xfer(0xC1); lastZ = z; bool ok = z > 400; int sx = 0, sy = 0, lox = 4095, hix = 0, loy = 4095, hiy = 0;
   if (ok) {
     xfer(0x91);                                                           // first reading after a change of axis is unsteady
     for (int i = 0; i < 4; i++) { int v = xfer(0x91); sx += v; if (v < lox) lox = v; if (v > hix) hix = v; }
     xfer(0xD1);
     for (int i = 0; i < 4; i++) { int v = xfer(0xD1); sy += v; if (v < loy) loy = v; if (v > hiy) hiy = v; }
-    ok = hix - lox < 150 && hiy - loy < 150 && lox > 20 && hix < 4080;
+    ok = hix - lox < 200 && hiy - loy < 200 && lox > 20 && hix < 4080;
   }
   xfer(0x80);                                                             // power down between readings
   digitalWrite(TOUCH_CS, 1);
