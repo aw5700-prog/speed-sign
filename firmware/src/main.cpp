@@ -4,6 +4,7 @@
 #include <SD.h>
 #include <SPI.h>
 #include "board.h"
+#include "crash.h"
 #include "nmea.h"
 #include "ui.h"
 #include "updater.h"
@@ -85,6 +86,24 @@ static void logFix(const Fix& f, const Sign& s) {                         // one
   if (f.ms - flushed > 10000) { flushed = f.ms; logFile.flush(); }
 }
 
+static void checkForMap() { crash::wifiStarting(prefs); updater::start(mapf.ok ? mapf.h.version : 0); }
+
+static void reportRestart() {
+  Serial.printf("\nrestart: %s, loop: %s, net: %s, after %lu ms, heap %u\n", crash::why(), crash::loopName(), crash::netName(), (unsigned long)crash::last.upMs, (unsigned)ESP.getFreeHeap());
+  if (!crash::abnormal()) return;
+  char a[40], b[60];
+  snprintf(a, sizeof a, "%s", crash::why());
+  snprintf(b, sizeof b, "%s / %s", crash::loopName(), crash::netName());
+  ui::message(tft, a, b);
+  snprintf(b, sizeof b, "after %lu.%lu s", (unsigned long)crash::last.upMs / 1000, (unsigned long)crash::last.upMs / 100 % 10);
+  ui::label(tft, "RESTARTED", 100, ui::AMBER, ui::BLACK); ui::label(tft, b, 210, ui::GREY, ui::BLACK);
+  if (sdOk) {
+    File f = SD.open("/restarts.txt", FILE_APPEND);
+    if (f) { f.printf("%s, loop: %s, net: %s, after %lu ms\n", crash::why(), crash::loopName(), crash::netName(), (unsigned long)crash::last.upMs); f.close(); }
+  }
+  delay(6000); tft.fillScreen(0);
+}
+
 static Sign shown; static bool redraw = true;
 
 static void button() {
@@ -93,7 +112,7 @@ static void button() {
   if (b && !down) down = millis();
   if (!b && down) {
     uint32_t held = millis() - down; down = 0;
-    if (held > 1500) updater::start(mapf.ok ? mapf.h.version : 0);        // long press: check for a new map
+    if (held > 1500) checkForMap();                                       // long press: check for a new map
     else if (held > 40) {                                                 // short press: next orientation
       way = (way + 1) % 4; prefs.putInt("way", way); tft.setRotation(order[way]); tft.fillScreen(0); redraw = true;
     }
@@ -102,30 +121,42 @@ static void button() {
 
 void setup() {
   Serial.begin(115200);
+  crash::begin();
   pinMode(BUTTON_PIN, INPUT_PULLUP);
   prefs.begin("sign"); way = prefs.getInt("way", 0) & 3;
+  crash::at(crash::L_SCREEN);
   tft.init(); tft.setRotation(order[way]); tft.setBrightness(255); tft.fillScreen(0);
   Serial.printf("screen %dx%d\n", (int)tft.width(), (int)tft.height());
+  crash::at(crash::L_SD);
   sdSpi.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
   sdOk = SD.begin(SD_CS, sdSpi, 20000000, "/sd", 6);
+  reportRestart();
+  crash::at(crash::L_MAP);
   if (sdOk) { readConfig(); openBestMap(); } else ui::message(tft, "NO SD CARD", "map and updates off");
   if (!sdOk) { delay(2500); tft.fillScreen(0); }
+  crash::at(crash::L_GPS);
   setupGps();
-  if (sdOk) updater::start(mapf.ok ? mapf.h.version : 0);
+  if (!crash::wifiAllowed(prefs)) { Serial.println("Wi-Fi check skipped: it was running at the last restart. Hold BOOT to try it."); updater::phase = updater::FAILED; }
 }
 
 void loop() {
   static uint32_t lastFix = 0, lastUi = 0;
   const uint32_t now = millis();
+  static bool checked = false;
+  if (!checked && now > 10000) { checked = true; if (sdOk && crash::wifiAllowed(prefs) && updater::ssid.length()) checkForMap(); }   // let everything settle first
+  if (updater::finished) { updater::finished = false; crash::wifiFinished(prefs); }
+  crash::at(crash::L_DATA);
   while (Serial2.available()) {
     if (gps.feed((char)Serial2.read(), millis())) { lastFix = gps.fix.ms; matcher.update(gps.fix); logFix(gps.fix, matcher.sign()); }
   }
   const bool have = lastFix && now - lastFix < 3000;
   if (!have && matcher.sign().state != S_NOFIX) matcher.lost();
-  if (updater::phase == updater::READY && !updater::busy()) swapMap();
+  if (updater::phase == updater::READY && !updater::busy()) { crash::at(crash::L_SWAP); swapMap(); }
   button();
 
+  crash::at(crash::L_IDLE);
   if (now - lastUi < 100 && !redraw) return;
+  crash::at(crash::L_DRAW);
   lastUi = now;
   Sign s = matcher.sign();
   if (!have && !mapf.ok) s.state = S_NOMAP;

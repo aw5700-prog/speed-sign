@@ -41,7 +41,12 @@ updates its own map over Wi-Fi.
 | GND | GND |
 
 **BOOT button:** short press turns the picture, and it remembers. Hold for 2 seconds to check for a new map.
-It also checks at every start.
+It also checks about 10 seconds after every start.
+
+## If it restarts
+
+After an unexpected restart it shows the reason for 6 seconds and adds a line to `/restarts.txt` on the card. If the Wi-Fi
+check was running at the time, it is skipped on that start. `LOW VOLTAGE` means the power supply or cable is too weak.
 
 ## Once a year
 

@@ -6,6 +6,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <mbedtls/sha256.h>
+#include "crash.h"
 
 extern const char ROOTS_PEM[] asm("_binary_src_roots_pem_start");
 
@@ -13,6 +14,7 @@ namespace updater {
 enum Phase { IDLE, CONNECTING, CHECKING, DOWNLOADING, READY, DONE, FAILED };
 static volatile Phase phase = IDLE;
 static volatile int percent = 0;
+static volatile bool finished = false;
 static const char* volatile why = "";
 static String ssid, pass, repo;
 static uint32_t haveVersion = 0;
@@ -28,11 +30,11 @@ static String field(const String& s, const char* key) {
   int e = s.indexOf('\n', i); return s.substring(i + strlen(key) + 1, e < 0 ? s.length() : e);
 }
 static const char* run() {
-  phase = CONNECTING;
-  WiFi.mode(WIFI_STA); WiFi.begin(ssid.c_str(), pass.c_str());
+  phase = CONNECTING; crash::net(1);
+  WiFi.mode(WIFI_STA); WiFi.setTxPower(WIFI_POWER_11dBm); WiFi.begin(ssid.c_str(), pass.c_str());   // gentler on the 3.3 V supply
   for (int i = 0; i < 100 && WiFi.status() != WL_CONNECTED; i++) delay(200);
   if (WiFi.status() != WL_CONNECTED) return "no Wi-Fi";
-  phase = CHECKING;
+  phase = CHECKING; crash::net(2);
   configTime(0, 0, "pool.ntp.org", "time.google.com");                    // certificates need the date
   for (int i = 0; i < 50 && time(nullptr) < 1700000000; i++) delay(200);
   String man;
@@ -44,9 +46,8 @@ static const char* run() {
   const String want = field(man, "sha256");
   if (!size || want.length() != 64) return "bad manifest";
   if (version <= haveVersion) return nullptr;
-  if (SD.totalBytes() - SD.usedBytes() < (uint64_t)size + 1000000) return "card full";
 
-  phase = DOWNLOADING;
+  phase = DOWNLOADING; crash::net(3);
   const char* err = nullptr;
   WiFiClientSecure c; c.setCACert(ROOTS_PEM); HTTPClient h;
   if (!openUrl(h, c, "map.bin")) return "cannot download map";
@@ -75,7 +76,10 @@ static const char* run() {
 }
 static void body(void*) {
   const char* e = run();
+  Serial.printf("update task: %u bytes of stack unused, %u heap free\n", (unsigned)uxTaskGetStackHighWaterMark(nullptr), (unsigned)ESP.getFreeHeap());
+  crash::net(4);
   WiFi.disconnect(true); WiFi.mode(WIFI_OFF);
+  crash::net(0); finished = true;
   if (e) { why = e; phase = FAILED; Serial.printf("update: %s\n", e); } else if (phase != READY) { phase = DONE; Serial.println("update: map is current"); }
   task = nullptr; vTaskDelete(nullptr);
 }
@@ -83,6 +87,6 @@ static bool busy() { return task != nullptr; }
 static void start(uint32_t have) {
   if (busy() || phase == READY || !ssid.length() || repo.indexOf('/') < 1) return;
   haveVersion = have; percent = 0;
-  xTaskCreatePinnedToCore(body, "update", 12288, nullptr, 1, &task, 0);
+  xTaskCreatePinnedToCore(body, "update", 16384, nullptr, 1, &task, 0);
 }
 }  // namespace updater
