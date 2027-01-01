@@ -222,10 +222,10 @@ static void act(menu::Action a) {
   using namespace menu;
   switch (a) {
     case CLOSE: open(CLOSED); break;
-    case BACK: open(page == STATUS ? CLOSED : page == PHONE ? WIFI : MAIN); break;
+    case BACK: open(page == STATUS_PAGE ? CLOSED : page == PHONE ? WIFI : MAIN); break;
     case GO_BRIGHT: open(BRIGHT); break;
     case GO_WIFI: open(WIFI); break;
-    case GO_STATUS: open(STATUS); break;
+    case GO_STATUS: open(STATUS_PAGE); break;
     case GO_ADVANCED: open(ADVANCED); break;
     case FLIP: turnTo(way ^ 1); open(MAIN); break;
     case BRIGHTER: case DARKER: view.bright = constrain(view.bright + (a == BRIGHTER ? 1 : -1), 1, 5); prefs.putInt("bright", view.bright); setBacklight(); open(BRIGHT); break;
@@ -246,7 +246,7 @@ static void act(menu::Action a) {
 static void touchScreen() {
   static uint32_t last = 0; const uint32_t now = millis();
   const bool driving = gpsNow() && gps.fix.kmh > 8;
-  if (page != menu::CLOSED && (driving || now - pageSince > (page == menu::PHONE ? 300000u : page == menu::STATUS ? 180000u : 45000u))) open(menu::CLOSED);
+  if (page != menu::CLOSED && (driving || now - pageSince > (page == menu::PHONE ? 300000u : page == menu::STATUS_PAGE ? 180000u : 45000u))) open(menu::CLOSED);
   portal::loop();
   if (portal::done()) {
     updater::ssid = portal::newSsid; updater::pass = portal::newPass;
@@ -260,7 +260,7 @@ static void touchScreen() {
   if (e == TAP_NONE || driving) return;                                   // menus are locked while moving
   if (!calibrated) { if (e == TAP_SHORT) calibrate(); return; }
   int x, y; calib.apply(taps.x, taps.y, flipped(), x, y);
-  if (page == menu::CLOSED) { if (e == TAP_SHORT) open(y > 285 ? menu::STATUS : menu::MAIN); return; }
+  if (page == menu::CLOSED) { if (e == TAP_SHORT) open(y > 285 ? menu::STATUS_PAGE : menu::MAIN); return; }
   menu::Action a = menu::hit(page, view, x, y);
   if (e == TAP_HOLD) {                                                    // hold the word "Menu" to show or hide Advanced
     if (page == menu::MAIN && a == menu::TITLE) { view.advanced = !view.advanced; prefs.putBool("adv", view.advanced); open(menu::MAIN); }

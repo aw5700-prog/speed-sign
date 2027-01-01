@@ -3,7 +3,7 @@
 #include "ui.h"
 
 namespace menu {
-enum Page { CLOSED, MAIN, BRIGHT, WIFI, PHONE, STATUS, ADVANCED };
+enum Page { CLOSED, MAIN, BRIGHT, WIFI, PHONE, STATUS_PAGE, ADVANCED };
 enum Action { NOTHING, CLOSE, BACK, GO_BRIGHT, GO_WIFI, GO_STATUS, GO_ADVANCED, FLIP, BRIGHTER, DARKER, PHONE_SETUP, CHECK_MAP, FORGET, LOG, MARGIN, CALIBRATE, TITLE };
 struct View {                                                             // everything the pages show
   bool advanced = false, log = false, canCheck = true; int bright = 3, margin = 2;
@@ -33,7 +33,7 @@ static void box(Page p, int n, int i, int& y, int& h) {
   y = top + i * pitch; h = pitch - 8;
 }
 static Action hit(Page p, const View& v, int x, int y) {
-  if (p == STATUS) return y < 40 ? TITLE : BACK;
+  if (p == STATUS_PAGE) return y < 40 ? TITLE : BACK;
   const Item* it; int n = items(p, v, it);
   for (int i = 0; i < n; i++) { int by, bh; box(p, n, i, by, bh); if (x >= 0 && x < ui::W && y >= by - 4 && y < by + bh + 4) return it[i].action; }
   return y < 40 ? TITLE : NOTHING;
@@ -66,7 +66,7 @@ static void draw(lgfx::LovyanGFX& g, Page p, const View& v) {
     snprintf(t, sizeof t, "password %s", v.apPass); ui::label(g, t, 231, ui::GREY, ui::BLACK, &lgfx::fonts::Font2);
     ui::label(g, "then open 192.168.4.1", 248, ui::GREY, ui::BLACK, &lgfx::fonts::Font2);
   }
-  if (p == STATUS) {
+  if (p == STATUS_PAGE) {
     for (int i = 0; i < v.nRows; i++) {
       const int y = 50 + i * 21; g.setFont(&lgfx::fonts::Font2);
       g.setTextDatum(lgfx::middle_left); g.setTextColor(ui::GREY, ui::BLACK); g.drawString(v.rows[i].label, 6, y);
