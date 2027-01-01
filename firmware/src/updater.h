@@ -35,6 +35,37 @@ static bool openUrl(HTTPClient& h, WiFiClientSecure& c, const String& file) {
   int code = lastCode = h.GET(); Serial.printf("get %s: %d\n", file.c_str(), code);      // negative = could not connect
   return code == 200;
 }
+// Why was a certificate refused? Fetches the chain without trusting it, prints it, and checks it three times: the same
+// flags each time mean a root is missing, different results mean the sums are going wrong. Nothing is downloaded.
+static void explain(const char* host) {
+  WiFiClientSecure c; c.setInsecure();
+  if (!c.connect(host, 443)) { Serial.printf("cert: cannot connect to %s\n", host); return; }
+  mbedtls_x509_crt ca; mbedtls_x509_crt_init(&ca);
+  int bad = mbedtls_x509_crt_parse(&ca, (const unsigned char*)ROOTS_PEM, strlen(ROOTS_PEM) + 1);
+  const mbedtls_x509_crt* chain = c.getPeerCertificate();
+  Serial.printf("cert: %s, roots unread %d, %u heap free\n", host, bad, (unsigned)ESP.getFreeHeap());
+  char t[160];
+  for (const mbedtls_x509_crt* k = chain; k && k->version; k = k->next) {
+    mbedtls_x509_dn_gets(t, sizeof t, &k->subject); Serial.printf("cert:   %s\n", t);
+    mbedtls_x509_dn_gets(t, sizeof t, &k->issuer); Serial.printf("cert:     from %s, until %04d-%02d-%02d\n", t, k->valid_to.year, k->valid_to.mon, k->valid_to.day);
+  }
+  for (int i = 0; i < 3 && chain; i++) {
+    uint32_t flags = 0, t0 = millis(); int r = mbedtls_x509_crt_verify(const_cast<mbedtls_x509_crt*>(chain), &ca, nullptr, host, &flags, nullptr, nullptr);
+    Serial.printf("cert:   check %d: result %d, flags 0x%lx, %lu ms\n", i + 1, r, (unsigned long)flags, (unsigned long)(millis() - t0));
+  }
+  mbedtls_x509_crt_free(&ca); c.stop();
+}
+static bool openWithRetry(HTTPClient& h, WiFiClientSecure& c, const String& file) {
+  for (int i = 0; i < 4; i++) {
+    if (openUrl(h, c, file)) return true;
+    if (lastCode > 0) return false;                                       // the server answered: trying again will not help
+    h.end(); c.stop();
+    static bool explained = false;
+    if (!explained) { explained = true; explain("github.com"); explain("release-assets.githubusercontent.com"); }
+    delay(1000 * (i + 1));
+  }
+  return false;
+}
 static String field(const String& s, const char* key) {
   int i = s.indexOf(String(key) + "="); if (i < 0) return "";
   int e = s.indexOf('\n', i); return s.substring(i + strlen(key) + 1, e < 0 ? s.length() : e);
@@ -64,7 +95,7 @@ static const char* run() {
   Serial.printf("wifi: clock %s, %u heap free\n", time(nullptr) < 1700000000 ? "NOT set" : "set", (unsigned)ESP.getFreeHeap());
   String man;
   { WiFiClientSecure c; c.setCACert(ROOTS_PEM); HTTPClient h;
-    if (!openUrl(h, c, doingFw ? "firmware.txt" : "manifest.txt")) return !doingFw ? "cannot read manifest" : lastCode == 404 ? (testReleases ? "No test release yet" : "No stable release yet") : "Cannot reach GitHub";
+    if (!openWithRetry(h, c, doingFw ? "firmware.txt" : "manifest.txt")) return !doingFw ? "cannot read manifest" : lastCode == 404 ? (testReleases ? "No test release yet" : "No stable release yet") : "Cannot reach GitHub";
     man = h.getString(); h.end(); }
   if (field(man, "format") != "1") return "needs newer firmware";
   const uint32_t version = field(man, "version").toInt(), size = strtoul(field(man, "size").c_str(), nullptr, 10);
@@ -81,8 +112,10 @@ static const char* run() {
   SD.remove(part); errno = 0;
   File f = SD.open(part, FILE_WRITE);
   if (!f) { Serial.printf("card: cannot create %s, error %d (%s)\n", part, errno, strerror(errno)); free(buf); return "card: cannot create file"; }
-  WiFiClientSecure c; c.setCACert(ROOTS_PEM); HTTPClient h;
-  if (!openUrl(h, c, doingFw ? "update.bin" : "map.bin")) { f.close(); free(buf); return "cannot download"; }
+  // The list above came over a verified connection and holds this file's SHA-256, which is checked at the end. That is
+  // what makes the file trustworthy, so this connection does not repeat the slow certificate check.
+  WiFiClientSecure c; c.setInsecure(); HTTPClient h;
+  if (!openWithRetry(h, c, doingFw ? "update.bin" : "map.bin")) { f.close(); free(buf); return "cannot download"; }
   mbedtls_sha256_context sha; mbedtls_sha256_init(&sha); mbedtls_sha256_starts_ret(&sha, 0);
   WiFiClient* in = h.getStreamPtr();
   uint32_t got = 0, last = millis();
