@@ -1,0 +1,16 @@
+busiest_cell                       1,028
+bytes                         60,432,328
+cells                            215,839
+lines                            747,793
+nsw_lines                        557,714
+nsw_school_lines                  18,035
+nsw_skipped                            8
+osm_assumed                       57,859
+osm_lines                        187,968
+osm_no_limit                      28,370
+osm_replaced_by_nsw               15,534
+osm_school_lines                   2,111
+osm_tagged                       101,739
+schedules                             29
+school_line_without_zone             602
+school_times_defaulted                 3
