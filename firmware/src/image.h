@@ -3,7 +3,7 @@
 #include "mapfile.h"
 enum ImageKind { IMG_OK, IMG_UNREADABLE, IMG_FULL_FLASH, IMG_NOT_FIRMWARE, IMG_NOT_OURS, IMG_TOO_BIG };
 static ImageKind checkImage(Reader& r, char* version, uint32_t n, uint32_t slot) {
-  uint8_t b[4096 + 48]; *version = 0;
+  static uint8_t b[4096 + 48]; *version = 0;                               // too big for the stack
   const uint32_t size = r.size();
   if (size < 65536 || !r.readAt(0, b, 64)) return IMG_UNREADABLE;
   const bool app = b[0] == 0xE9 && b[32] == 0x32 && b[33] == 0x54 && b[34] == 0xCD && b[35] == 0xAB;
