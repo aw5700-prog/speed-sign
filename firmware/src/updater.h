@@ -23,7 +23,9 @@ static TaskHandle_t task = nullptr;
 static bool openUrl(HTTPClient& h, WiFiClientSecure& c, const String& file) {
   h.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   h.setTimeout(15000);
-  return h.begin(c, "https://github.com/" + repo + "/releases/latest/download/" + file) && h.GET() == 200;
+  if (!h.begin(c, "https://github.com/" + repo + "/releases/latest/download/" + file)) return false;
+  int code = h.GET(); Serial.printf("get %s: %d\n", file.c_str(), code);      // negative = could not connect
+  return code == 200;
 }
 static String field(const String& s, const char* key) {
   int i = s.indexOf(String(key) + "="); if (i < 0) return "";
@@ -31,12 +33,26 @@ static String field(const String& s, const char* key) {
 }
 static const char* run() {
   phase = CONNECTING; crash::net(1);
-  WiFi.mode(WIFI_STA); WiFi.setTxPower(WIFI_POWER_11dBm); WiFi.begin(ssid.c_str(), pass.c_str());   // gentler on the 3.3 V supply
+  WiFi.mode(WIFI_STA); WiFi.setTxPower(WIFI_POWER_15dBm); WiFi.begin(ssid.c_str(), pass.c_str());   // gentler on the 3.3 V supply
   for (int i = 0; i < 100 && WiFi.status() != WL_CONNECTED; i++) delay(200);
-  if (WiFi.status() != WL_CONNECTED) return "no Wi-Fi";
+  if (WiFi.status() != WL_CONNECTED) { Serial.printf("wifi: not joined, status %d\n", (int)WiFi.status()); return "no Wi-Fi"; }
+  WiFi.setSleep(false);
+  Serial.printf("wifi: joined, signal %d dBm, ip %s, gateway %s, dns %s\n", (int)WiFi.RSSI(), WiFi.localIP().toString().c_str(),
+                WiFi.gatewayIP().toString().c_str(), WiFi.dnsIP().toString().c_str());
+  IPAddress found; bool dns = false;
+  for (int i = 0; i < 2 && !dns; i++) { dns = WiFi.hostByName("github.com", found); if (!dns) delay(1000); }
+  if (!dns) {                                                             // the router's DNS is not answering: try public ones
+    Serial.println("wifi: router DNS failed, trying 1.1.1.1 and 8.8.8.8");
+    WiFi.config(WiFi.localIP(), WiFi.gatewayIP(), WiFi.subnetMask(), IPAddress(1, 1, 1, 1), IPAddress(8, 8, 8, 8));
+    delay(500);
+    for (int i = 0; i < 2 && !dns; i++) { dns = WiFi.hostByName("github.com", found); if (!dns) delay(1000); }
+    if (!dns) return "joined Wi-Fi but no internet";
+  }
+  Serial.printf("wifi: github.com is %s\n", found.toString().c_str());
   phase = CHECKING; crash::net(2);
   configTime(0, 0, "pool.ntp.org", "time.google.com");                    // certificates need the date
   for (int i = 0; i < 50 && time(nullptr) < 1700000000; i++) delay(200);
+  Serial.printf("wifi: clock %s, %u heap free\n", time(nullptr) < 1700000000 ? "NOT set" : "set", (unsigned)ESP.getFreeHeap());
   String man;
   { WiFiClientSecure c; c.setCACert(ROOTS_PEM); HTTPClient h;
     if (!openUrl(h, c, "manifest.txt")) return "cannot read manifest";
