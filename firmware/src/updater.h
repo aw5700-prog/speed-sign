@@ -27,11 +27,12 @@ static const char* volatile fwWhy = "";
 static volatile bool doingFw = false;
 static bool testReleases = false;
 
+static int lastCode = 0;
 static bool openUrl(HTTPClient& h, WiFiClientSecure& c, const String& file) {
   h.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   h.setTimeout(15000);
   if (!h.begin(c, "https://github.com/" + repo + "/releases/" + (!doingFw ? "latest/download/" : testReleases ? "download/firmware-test/" : "download/firmware/") + file)) return false;
-  int code = h.GET(); Serial.printf("get %s: %d\n", file.c_str(), code);      // negative = could not connect
+  int code = lastCode = h.GET(); Serial.printf("get %s: %d\n", file.c_str(), code);      // negative = could not connect
   return code == 200;
 }
 static String field(const String& s, const char* key) {
@@ -63,7 +64,7 @@ static const char* run() {
   Serial.printf("wifi: clock %s, %u heap free\n", time(nullptr) < 1700000000 ? "NOT set" : "set", (unsigned)ESP.getFreeHeap());
   String man;
   { WiFiClientSecure c; c.setCACert(ROOTS_PEM); HTTPClient h;
-    if (!openUrl(h, c, doingFw ? "firmware.txt" : "manifest.txt")) return doingFw ? "no release found" : "cannot read manifest";
+    if (!openUrl(h, c, doingFw ? "firmware.txt" : "manifest.txt")) return !doingFw ? "cannot read manifest" : lastCode == 404 ? (testReleases ? "No test release yet" : "No stable release yet") : "Cannot reach GitHub";
     man = h.getString(); h.end(); }
   if (field(man, "format") != "1") return "needs newer firmware";
   const uint32_t version = field(man, "version").toInt(), size = strtoul(field(man, "size").c_str(), nullptr, 10);
@@ -73,26 +74,41 @@ static const char* run() {
 
   phase = DOWNLOADING; crash::net(3);
   const char* err = nullptr;
-  WiFiClientSecure c; c.setCACert(ROOTS_PEM); HTTPClient h;
-  if (!openUrl(h, c, doingFw ? "update.bin" : "map.bin")) return "cannot download";
   const char* part = doingFw ? "/update.new" : "/map.new";
-  SD.remove(part);
-  File f = SD.open(part, FILE_WRITE);
+  // Open the file before the connection takes its share of memory
   uint8_t* buf = (uint8_t*)malloc(4096);
-  if (!f || !buf) { free(buf); return "card write failed"; }
+  if (!buf) return "out of memory";
+  SD.remove(part); errno = 0;
+  File f = SD.open(part, FILE_WRITE);
+  if (!f) { Serial.printf("card: cannot create %s, error %d (%s)\n", part, errno, strerror(errno)); free(buf); return "card: cannot create file"; }
+  WiFiClientSecure c; c.setCACert(ROOTS_PEM); HTTPClient h;
+  if (!openUrl(h, c, doingFw ? "update.bin" : "map.bin")) { f.close(); free(buf); return "cannot download"; }
   mbedtls_sha256_context sha; mbedtls_sha256_init(&sha); mbedtls_sha256_starts_ret(&sha, 0);
   WiFiClient* in = h.getStreamPtr();
   uint32_t got = 0, last = millis();
-  while (got < size) {
-    int n = in->available();
-    if (n <= 0) { if (!in->connected() || millis() - last > 20000) { err = "download dropped"; break; } delay(5); continue; }
-    n = in->read(buf, min(n, (int)min((uint32_t)4096, size - got)));
-    if (n <= 0) continue;
-    if (f.write(buf, n) != (size_t)n) { err = "card write failed"; break; }
-    mbedtls_sha256_update_ret(&sha, buf, n);
-    got += n; last = millis(); percent = (uint64_t)got * 100 / size;
+  while (got < size && !err) {
+    // whole 4 KB blocks: much kinder to the card than whatever size happens to arrive
+    const uint32_t block = min((uint32_t)4096, size - got); uint32_t n = 0;
+    while (n < block && !err) {
+      if (in->available() <= 0) { if (!in->connected() || millis() - last > 20000) err = "download dropped"; else delay(5); continue; }
+      int k = in->read(buf + n, block - n);
+      if (k > 0) { n += k; last = millis(); }
+    }
+    if (err) break;
+    for (int attempt = 1;; attempt++) {
+      errno = 0;
+      if (f && f.seek(got) && f.write(buf, block) == block) { f.flush(); if (!f.getWriteError()) break; }
+      Serial.printf("card: write failed at %lu, try %d, error %d (%s), %u heap free\n", (unsigned long)got, attempt, errno, strerror(errno), (unsigned)ESP.getFreeHeap());
+      if (attempt == 5) { err = "card write failed"; break; }
+      if (f) f.close();                                                   // the handle is no use after an error: open it again
+      delay(200 * attempt); f = SD.open(part, "r+");
+    }
+    if (err) break;
+    mbedtls_sha256_update_ret(&sha, buf, block);
+    got += block; percent = (uint64_t)got * 100 / size;
   }
-  f.close(); h.end(); free(buf);
+  if (f) f.close();
+  h.end(); free(buf);
   uint8_t d[32]; mbedtls_sha256_finish_ret(&sha, d); mbedtls_sha256_free(&sha);
   if (!err) { char hex[65]; for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", d[i]); if (!want.equalsIgnoreCase(hex)) err = "checksum wrong"; }
   if (err) { SD.remove(part); return err; }
@@ -100,12 +116,30 @@ static const char* run() {
   phase = READY;
   return nullptr;
 }
+// After a failed write: can the card be written at all? Run with Wi-Fi on and again with it off.
+static bool cardTest(const char* when) {
+  static uint8_t b[512]; bool ok = false; errno = 0;
+  File f = SD.open("/cardtest.tmp", FILE_WRITE);
+  if (f) { ok = true; for (int i = 0; i < 128 && ok; i++) { memset(b, i, sizeof b); ok = f.write(b, sizeof b) == sizeof b; } f.flush(); ok = ok && !f.getWriteError(); f.close(); }
+  if (ok) { f = SD.open("/cardtest.tmp"); for (int i = 0; i < 128 && ok; i++) ok = f.read(b, sizeof b) == sizeof b && b[0] == i && b[511] == i; f.close(); }
+  Serial.printf("card test, %s: %s, error %d (%s)\n", when, ok ? "good" : "FAILED", errno, strerror(errno));
+  SD.remove("/cardtest.tmp"); return ok;
+}
+static void cardReport() {
+  Serial.printf("card: type %d, %llu MB, %llu MB used\n", (int)SD.cardType(), SD.totalBytes() >> 20, SD.usedBytes() >> 20);
+  bool on = cardTest("Wi-Fi on");
+  WiFi.disconnect(true); WiFi.mode(WIFI_OFF); delay(500);
+  bool off = cardTest("Wi-Fi off");
+  why = fwWhy = off ? (on ? "card error, now OK: try again" : "card fails with Wi-Fi on") : "card cannot be written";
+}
 static void body(void*) {
   // Checking GitHub's certificates is several seconds of solid maths. Without this the watchdog takes it for a hang
   // and restarts the chip. Wi-Fi and the sign itself are unaffected: they outrank this task or run on the other core.
   const Phase mapPhase = phase;                                           // what the map was doing, if this is a firmware check
   disableCore0WDT();
   const char* e = run();
+  const bool cardBad = e && !strncmp(e, "card", 4);
+  if (cardBad) { cardReport(); e = why; }
   enableCore0WDT();
   Serial.printf("update task: %u bytes of stack unused, %u heap free\n", (unsigned)uxTaskGetStackHighWaterMark(nullptr), (unsigned)ESP.getFreeHeap());
   crash::net(4);
