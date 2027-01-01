@@ -16,7 +16,8 @@ static MapFile mapf;
 static Matcher matcher(mapf);
 static File mapFile, logFile;
 static bool sdOk = false, logging = true;
-static int rotation = SCREEN_ROTATION;
+static const int order[4] = PORTRAITS;
+static int way = 0;                                                       // index into order
 
 struct SdReader : Reader {
   bool readAt(uint32_t o, void* d, uint32_t n) override { return mapFile && mapFile.seek(o) && mapFile.read((uint8_t*)d, n) == n; }
@@ -94,9 +95,7 @@ static void button() {
     uint32_t held = millis() - down; down = 0;
     if (held > 1500) updater::start(mapf.ok ? mapf.h.version : 0);        // long press: check for a new map
     else if (held > 40) {                                                 // short press: next orientation
-      static const int order[4] = {4, 6, 0, 2}; int i = 0;
-      while (i < 3 && order[i] != rotation) i++;
-      rotation = order[(i + 1) % 4]; prefs.putInt("rot", rotation); tft.setRotation(rotation); tft.fillScreen(0); redraw = true;
+      way = (way + 1) % 4; prefs.putInt("way", way); tft.setRotation(order[way]); tft.fillScreen(0); redraw = true;
     }
   }
 }
@@ -104,8 +103,9 @@ static void button() {
 void setup() {
   Serial.begin(115200);
   pinMode(BUTTON_PIN, INPUT_PULLUP);
-  prefs.begin("sign"); rotation = prefs.getInt("rot", SCREEN_ROTATION);
-  tft.init(); tft.setRotation(rotation); tft.setBrightness(255); tft.fillScreen(0);
+  prefs.begin("sign"); way = prefs.getInt("way", 0) & 3;
+  tft.init(); tft.setRotation(order[way]); tft.setBrightness(255); tft.fillScreen(0);
+  Serial.printf("screen %dx%d\n", (int)tft.width(), (int)tft.height());
   sdSpi.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
   sdOk = SD.begin(SD_CS, sdSpi, 20000000, "/sd", 6);
   if (sdOk) { readConfig(); openBestMap(); } else ui::message(tft, "NO SD CARD", "map and updates off");
