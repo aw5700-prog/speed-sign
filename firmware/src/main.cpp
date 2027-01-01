@@ -13,7 +13,7 @@
 #include "ui.h"
 #include "updater.h"
 
-#define FW_VERSION "1.0-beta3"
+#define FW_VERSION "1.0-beta4"
 
 static Display tft;
 static SPIClass sdSpi(VSPI);

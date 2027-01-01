@@ -40,10 +40,13 @@ struct TapLogic {
 
 #ifdef ARDUINO
 #include <Arduino.h>
+#ifndef TOUCH_CLK
 #include "board.h"
+#endif
 namespace touch {
 static uint16_t xfer(uint8_t cmd) {
   for (int i = 7; i >= 0; i--) { digitalWrite(TOUCH_MOSI, (cmd >> i) & 1); digitalWrite(TOUCH_CLK, 1); delayMicroseconds(1); digitalWrite(TOUCH_CLK, 0); delayMicroseconds(1); }
+  digitalWrite(TOUCH_MOSI, 0);                                            // or the chip takes it as the start of another command
   uint16_t v = 0;
   for (int i = 0; i < 16; i++) { digitalWrite(TOUCH_CLK, 1); delayMicroseconds(1); v = v << 1 | digitalRead(TOUCH_MISO); digitalWrite(TOUCH_CLK, 0); delayMicroseconds(1); }   // read while the clock is high
   return (v >> 3) & 0xFFF;
