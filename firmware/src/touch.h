@@ -49,24 +49,29 @@ static uint16_t xfer(uint8_t cmd) {
   return (v >> 3) & 0xFFF;
 }
 static void begin() {
-  pinMode(TOUCH_CS, OUTPUT); digitalWrite(TOUCH_CS, 1); pinMode(TOUCH_CLK, OUTPUT); digitalWrite(TOUCH_CLK, 0); pinMode(TOUCH_MOSI, OUTPUT); pinMode(TOUCH_MISO, INPUT);
+  pinMode(TOUCH_CS, OUTPUT); digitalWrite(TOUCH_CS, 1); pinMode(TOUCH_CLK, OUTPUT); digitalWrite(TOUCH_CLK, 0); pinMode(TOUCH_MOSI, OUTPUT); pinMode(TOUCH_MISO, INPUT); pinMode(TOUCH_IRQ, INPUT);
 }
-static int lastZ = 0;                                                      // pressure, for fault finding
-// true while pressed firmly enough to give a steady reading
+struct Seen { int x = 0, y = 0, z1 = 0, z2 = 0; bool irq = false; };        // last raw values, for fault finding
+static Seen seen;
+static int middle(int* v, int n) { for (int i = 1; i < n; i++) for (int k = i; k > 0 && v[k] < v[k - 1]; k--) { int t = v[k]; v[k] = v[k - 1]; v[k - 1] = t; } return v[n / 2]; }
+// true while pressed. Seven readings of each value, take the middle one. An untouched panel settles near zero on
+// both axes and can look like a hard press, so anything under 128 is ignored, as LovyanGFX does.
 static bool raw(float& x, float& y) {
+  int xs[7], ys[7], n = 0, m = 0, firm = 0;
+  seen.irq = digitalRead(TOUCH_IRQ) == LOW;
   digitalWrite(TOUCH_CS, 0);
-  int z = xfer(0xB1) + 4095 - xfer(0xC1); lastZ = z; bool ok = z > 400; int sx = 0, sy = 0, lox = 4095, hix = 0, loy = 4095, hiy = 0;
-  if (ok) {
-    xfer(0x91);                                                           // first reading after a change of axis is unsteady
-    for (int i = 0; i < 4; i++) { int v = xfer(0x91); sx += v; if (v < lox) lox = v; if (v > hix) hix = v; }
-    xfer(0xD1);
-    for (int i = 0; i < 4; i++) { int v = xfer(0xD1); sy += v; if (v < loy) loy = v; if (v > hiy) hiy = v; }
-    ok = hix - lox < 200 && hiy - loy < 200 && lox > 20 && hix < 4080;
+  for (int i = 0; i < 7; i++) {
+    int py = xfer(0x91), z1 = xfer(0xB1), px = xfer(0xD1), z2 = xfer(0xC1);
+    seen.x = px; seen.y = py; seen.z1 = z1; seen.z2 = z2;
+    if (px > 128 && px < 3968) xs[n++] = px;
+    if (py > 128 && py < 3968) ys[m++] = py;
+    if (z1 - z2 > -3000) firm++;
   }
   xfer(0x80);                                                             // power down between readings
   digitalWrite(TOUCH_CS, 1);
-  x = sx / 4.0f; y = sy / 4.0f;
-  return ok;
+  if (n < 5 || m < 5 || firm < 5) return false;
+  x = middle(xs, n); y = middle(ys, m);                                   // sorted now, so the ends show the spread
+  return xs[n - 2] - xs[1] < 250 && ys[m - 2] - ys[1] < 250;
 }
 }  // namespace touch
 #endif

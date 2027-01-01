@@ -13,7 +13,7 @@
 #include "ui.h"
 #include "updater.h"
 
-#define FW_VERSION "1.0-beta2"
+#define FW_VERSION "1.0-beta3"
 
 static Display tft;
 static SPIClass sdSpi(VSPI);
@@ -256,8 +256,11 @@ static void touchScreen() {
   if (now - last < 15) return;
   last = now;
   float rx, ry; bool down = touch::raw(rx, ry);
-  static uint32_t told = 0;                                               // fault finding: say what the touch panel reports
-  if ((down || touch::lastZ > 150) && now - told > 400) { told = now; Serial.printf("touch: %s, pressure %d, raw %.0f,%.0f, %s\n", down ? "pressed" : "too light", touch::lastZ, rx, ry, calibrated ? "calibrated" : "not calibrated"); }
+  // fault finding: print whenever the panel's readings really change
+  static touch::Seen was; static uint32_t told = 0; const touch::Seen& q = touch::seen;
+  if (now - told > 150 && (!told || abs(q.x - was.x) > 60 || abs(q.y - was.y) > 60 || abs(q.z1 - was.z1) > 60 || q.irq != was.irq)) {
+    told = now; was = q; Serial.printf("touch: %s x %d y %d z1 %d z2 %d irq %d\n", down ? "PRESSED" : "idle", q.x, q.y, q.z1, q.z2, q.irq);
+  }
   TapEvent e = taps.update(down, rx, ry, now);
   if (e == TAP_NONE || driving) return;                                   // menus are locked while moving
   if (!calibrated) { if (e == TAP_SHORT) calibrate(); return; }
