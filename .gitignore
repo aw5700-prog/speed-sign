@@ -1,0 +1,7 @@
+.pio/
+.vscode/
+data/
+dist/
+__pycache__/
+# never commit Wi-Fi details
+config.txt

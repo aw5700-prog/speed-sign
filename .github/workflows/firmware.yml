@@ -1,0 +1,22 @@
+# Tests the matching code and compiles the firmware on every change.
+name: Firmware
+on:
+  push: {paths: ["firmware/**", "tests/**", "builder/**", ".github/workflows/firmware.yml"]}
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r builder/requirements.txt platformio esptool
+      - run: tests/run.sh
+      - run: pio run -d firmware
+      - name: One file to flash at address 0x0
+        run: |
+          B=firmware/.pio/build/cyd
+          BOOT=$(find ~/.platformio/packages/framework-arduinoespressif32 -name boot_app0.bin | head -1)
+          python -m esptool --chip esp32 merge_bin -o speed-sign.bin 0x1000 $B/bootloader.bin 0x8000 $B/partitions.bin 0xe000 "$BOOT" 0x10000 $B/firmware.bin
+      - uses: actions/upload-artifact@v4
+        with: {name: speed-sign-firmware, path: speed-sign.bin}

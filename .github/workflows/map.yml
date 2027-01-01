@@ -1,0 +1,45 @@
+# Builds the map every Sunday and publishes it. The sign downloads it from the latest release.
+name: Map
+on:
+  schedule: [{cron: "23 9 * * 0"}]
+  workflow_dispatch:
+    inputs:
+      osm_bbox: {description: "OpenStreetMap area as S,W,N,E or 'all' (blank = south-east Qld)", required: false}
+permissions: {contents: write}
+concurrency: map
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r builder/requirements.txt
+      - run: tests/run.sh
+      - run: python builder/fetch.py data
+      - name: Build
+        env: {BBOX: "${{ inputs.osm_bbox }}"}
+        run: |
+          set -- --nsw data/nsw.geojson --schools data/schools.zip --osm data/osm.osm.pbf --out dist
+          [ -z "$BBOX" ] || set -- "$@" "--osm-bbox=$BBOX"
+          python builder/build_map.py "$@" | tee stats.txt
+          { echo '```'; cat stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          V=$(sed -n 's/^version=//p' dist/manifest.txt)
+          { echo "Speed zones and school zones: Transport for NSW, CC BY 4.0, modified. Not endorsed by Transport for NSW."
+            echo "Other roads: (c) OpenStreetMap contributors, ODbL 1.0. This map file is offered under the ODbL."
+            echo; echo '```'; cat stats.txt; echo '```'; } > notes.md
+          gh release delete "map-$V" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "map-$V" dist/map.bin dist/manifest.txt --title "Map $V" --notes-file notes.md --latest
+      - name: Keep the schedule alive
+        # GitHub stops schedules in public repositories after 60 days without activity
+        run: |
+          cp stats.txt docs/last-build.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/last-build.txt
+          git commit -m "Map build $(date -u +%F)" --allow-empty
+          git pull --rebase && git push

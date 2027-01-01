@@ -1,0 +1,88 @@
+// Background map update: manifest -> /map.new -> check SHA-256 -> the main loop swaps it in.
+// The old map stays in use throughout, so a dropped connection or the key going off costs nothing.
+#pragma once
+#include <HTTPClient.h>
+#include <SD.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <mbedtls/sha256.h>
+
+extern const char ROOTS_PEM[] asm("_binary_src_roots_pem_start");
+
+namespace updater {
+enum Phase { IDLE, CONNECTING, CHECKING, DOWNLOADING, READY, DONE, FAILED };
+static volatile Phase phase = IDLE;
+static volatile int percent = 0;
+static const char* volatile why = "";
+static String ssid, pass, repo;
+static uint32_t haveVersion = 0;
+static TaskHandle_t task = nullptr;
+
+static bool openUrl(HTTPClient& h, WiFiClientSecure& c, const String& file) {
+  h.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  h.setTimeout(15000);
+  return h.begin(c, "https://github.com/" + repo + "/releases/latest/download/" + file) && h.GET() == 200;
+}
+static String field(const String& s, const char* key) {
+  int i = s.indexOf(String(key) + "="); if (i < 0) return "";
+  int e = s.indexOf('\n', i); return s.substring(i + strlen(key) + 1, e < 0 ? s.length() : e);
+}
+static const char* run() {
+  phase = CONNECTING;
+  WiFi.mode(WIFI_STA); WiFi.begin(ssid.c_str(), pass.c_str());
+  for (int i = 0; i < 100 && WiFi.status() != WL_CONNECTED; i++) delay(200);
+  if (WiFi.status() != WL_CONNECTED) return "no Wi-Fi";
+  phase = CHECKING;
+  configTime(0, 0, "pool.ntp.org", "time.google.com");                    // certificates need the date
+  for (int i = 0; i < 50 && time(nullptr) < 1700000000; i++) delay(200);
+  String man;
+  { WiFiClientSecure c; c.setCACert(ROOTS_PEM); HTTPClient h;
+    if (!openUrl(h, c, "manifest.txt")) return "cannot read manifest";
+    man = h.getString(); h.end(); }
+  if (field(man, "format") != "1") return "map needs newer firmware";
+  const uint32_t version = field(man, "version").toInt(), size = strtoul(field(man, "size").c_str(), nullptr, 10);
+  const String want = field(man, "sha256");
+  if (!size || want.length() != 64) return "bad manifest";
+  if (version <= haveVersion) return nullptr;
+  if (SD.totalBytes() - SD.usedBytes() < (uint64_t)size + 1000000) return "card full";
+
+  phase = DOWNLOADING;
+  const char* err = nullptr;
+  WiFiClientSecure c; c.setCACert(ROOTS_PEM); HTTPClient h;
+  if (!openUrl(h, c, "map.bin")) return "cannot download map";
+  SD.remove("/map.new");
+  File f = SD.open("/map.new", FILE_WRITE);
+  uint8_t* buf = (uint8_t*)malloc(4096);
+  if (!f || !buf) { free(buf); return "card write failed"; }
+  mbedtls_sha256_context sha; mbedtls_sha256_init(&sha); mbedtls_sha256_starts_ret(&sha, 0);
+  WiFiClient* in = h.getStreamPtr();
+  uint32_t got = 0, last = millis();
+  while (got < size) {
+    int n = in->available();
+    if (n <= 0) { if (!in->connected() || millis() - last > 20000) { err = "download dropped"; break; } delay(5); continue; }
+    n = in->read(buf, min(n, (int)min((uint32_t)4096, size - got)));
+    if (n <= 0) continue;
+    if (f.write(buf, n) != (size_t)n) { err = "card write failed"; break; }
+    mbedtls_sha256_update_ret(&sha, buf, n);
+    got += n; last = millis(); percent = (uint64_t)got * 100 / size;
+  }
+  f.close(); h.end(); free(buf);
+  uint8_t d[32]; mbedtls_sha256_finish_ret(&sha, d); mbedtls_sha256_free(&sha);
+  if (!err) { char hex[65]; for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", d[i]); if (!want.equalsIgnoreCase(hex)) err = "checksum wrong"; }
+  if (err) { SD.remove("/map.new"); return err; }
+  phase = READY;
+  return nullptr;
+}
+static void body(void*) {
+  const char* e = run();
+  WiFi.disconnect(true); WiFi.mode(WIFI_OFF);
+  if (e) { why = e; phase = FAILED; Serial.printf("update: %s\n", e); } else if (phase != READY) { phase = DONE; Serial.println("update: map is current"); }
+  task = nullptr; vTaskDelete(nullptr);
+}
+static bool busy() { return task != nullptr; }
+static void start(uint32_t have) {
+  if (busy() || phase == READY || !ssid.length() || repo.indexOf('/') < 1) return;
+  haveVersion = have; percent = 0;
+  xTaskCreatePinnedToCore(body, "update", 12288, nullptr, 1, &task, 0);
+}
+}  // namespace updater
