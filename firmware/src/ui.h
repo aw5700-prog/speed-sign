@@ -36,10 +36,10 @@ static void digits(lgfx::LovyanGFX& g, const DigitFont& f, const char* s, int cx
 static void label(lgfx::LovyanGFX& g, const char* s, int y, uint16_t fg, uint16_t bg, const lgfx::IFont* f = &lgfx::fonts::FreeSansBold9pt7b) {
   g.setFont(f); g.setTextDatum(lgfx::middle_center); g.setTextColor(fg, bg); g.drawString(s, W / 2, y);
 }
-static void speed(lgfx::LovyanGFX& g, bool have, float kmh, int limit) {
+static void speed(lgfx::LovyanGFX& g, bool have, float kmh, int limit, int margin = 2) {
   char t[8]; int v = (int)(kmh + .5f); if (v < 3) v = 0;                   // GPS never reads exactly zero
   if (have) snprintf(t, sizeof t, "%d", v > 299 ? 299 : v); else strcpy(t, "--");
-  digits(g, SPEED, t, W / 2, 4, have && limit && v > limit + 2 ? HOT : WHITE, BLACK, 186);
+  digits(g, SPEED, t, W / 2, 4, have && limit && v > limit + margin ? HOT : WHITE, BLACK, 186);
 }
 // Amber corner blocks: flash while a school zone is in force
 static void corners(lgfx::LovyanGFX& g, uint16_t c) {
@@ -67,7 +67,7 @@ static void sign(lgfx::LovyanGFX& g, const Sign& s) {
   if (s.caution && !s.school) corners(g, AMBER);
 }
 // Status bar along the bottom: satellites, accuracy, map, Wi-Fi
-enum { MAP_NONE, MAP_LOADED, MAP_CURRENT, MAP_WARN, MAP_LOADING };
+enum { MAP_NONE, MAP_LOADED, MAP_CURRENT, MAP_WARN, MAP_LOADING, MAP_OLD };
 enum { WIFI_NO, WIFI_JOINING, WIFI_YES };
 struct Bar {
   bool data = false, fix = false; int sats = 0, metres = -1, map = MAP_NONE, percent = 0, wifi = WIFI_NO;
@@ -94,8 +94,8 @@ static void bar(lgfx::LovyanGFX& screen, const Bar& b) {
     } else { g.setTextColor(AMBER); g.drawString("searching", 62, y); }
   }
   // map
-  static const uint16_t mc[] = {BAD, GREY, GREEN, AMBER, BLUE};
-  if (b.map == MAP_LOADING) snprintf(t, sizeof t, "MAP %d%%", b.percent); else strcpy(t, b.map == MAP_NONE ? "NO MAP" : "MAP");
+  static const uint16_t mc[] = {BAD, GREY, GREEN, AMBER, BLUE, AMBER};
+  if (b.map == MAP_LOADING) snprintf(t, sizeof t, "MAP %d%%", b.percent); else if (b.map == MAP_OLD) snprintf(t, sizeof t, "MAP %d mo", b.percent); else strcpy(t, b.map == MAP_NONE ? "NO MAP" : "MAP");
   g.setTextDatum(lgfx::middle_right); g.setTextColor(mc[b.map]); g.drawString(t, 204, y);
   // Wi-Fi: dim when off, amber while joining, blue when connected
   const uint16_t wc = b.wifi == WIFI_YES ? BLUE : b.wifi == WIFI_JOINING ? AMBER : 0x4208;

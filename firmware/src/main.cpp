@@ -5,9 +5,15 @@
 #include <SPI.h>
 #include "board.h"
 #include "crash.h"
+#include "menu.h"
 #include "nmea.h"
+#include "portal.h"
+#include "sun.h"
+#include "touch.h"
 #include "ui.h"
 #include "updater.h"
+
+#define FW_VERSION "1.0-beta1"
 
 static Display tft;
 static SPIClass sdSpi(VSPI);
@@ -16,7 +22,7 @@ static Gps gps;
 static MapFile mapf;
 static Matcher matcher(mapf);
 static File mapFile, logFile;
-static bool sdOk = false, logging = true;
+static bool sdOk = false, logging = false;
 static const int order[4] = PORTRAITS;
 static int way = 0;                                                       // index into order
 
@@ -50,8 +56,10 @@ static void readConfig() {                                                // con
     String l = f.readStringUntil('\n'); l.replace("\r", "");
     int e = l.indexOf('='); if (e < 1 || l[0] == '#') continue;
     String k = l.substring(0, e), v = l.substring(e + 1); k.trim();
-    if (k == "ssid") updater::ssid = v; else if (k == "password") updater::pass = v;
-    else if (k == "repo") { v.trim(); updater::repo = v; } else if (k == "log") logging = v.toInt() != 0;
+    // settings made on the screen win over the card
+    const bool own = prefs.getBool("wifiset", false);
+    if (k == "ssid") { if (!own) updater::ssid = v; } else if (k == "password") { if (!own) updater::pass = v; }
+    else if (k == "repo") { v.trim(); updater::repo = v; } else if (k == "log") { if (!prefs.isKey("log")) logging = v.toInt() != 0; }
   }
   if (f) f.close();
 }
@@ -80,10 +88,10 @@ static void logFix(const Fix& f, const Sign& s) {                         // one
   if (!logFile) {
     SD.mkdir("/log"); char p[40]; snprintf(p, sizeof p, "/log/%ld.csv", (long)f.utcMin);
     logFile = SD.open(p, FILE_WRITE); if (!logFile) { logging = false; return; }
-    logFile.println("utc_min,lat,lon,kmh,course,hdop,state,limit,school,osm,variable,assumed,road_dist_m,sats,accuracy_m,lines,misreads");
+    logFile.println("utc_min,lat,lon,kmh,course,hdop,state,limit,school,osm,variable,assumed,road_dist_m,sats,accuracy_m,lines,misreads,light");
   }
-  logFile.printf("%ld,%.6f,%.6f,%.1f,%.0f,%.1f,%d,%d,%d,%d,%d,%d,%.1f,%d,%d,%d,%lu\n", (long)f.utcMin, f.lat / 1e6, f.lon / 1e6, f.kmh, f.course == f.course ? f.course : -1, f.hdop,
-                 s.state, s.limit, s.school, s.osm, s.variable, s.assumed, s.dist, gps.sats, gps.metres(f.ms), mapf.nRecs, (unsigned long)mapf.badReads);
+  logFile.printf("%ld,%.6f,%.6f,%.1f,%.0f,%.1f,%d,%d,%d,%d,%d,%d,%.1f,%d,%d,%d,%lu,%d\n", (long)f.utcMin, f.lat / 1e6, f.lon / 1e6, f.kmh, f.course == f.course ? f.course : -1, f.hdop,
+                 s.state, s.limit, s.school, s.osm, s.variable, s.assumed, s.dist, gps.sats, gps.metres(f.ms), mapf.nRecs, (unsigned long)mapf.badReads, (int)analogRead(LIGHT_PIN));
   if (f.ms - flushed > 10000) { flushed = f.ms; logFile.flush(); }
 }
 
@@ -107,15 +115,169 @@ static void reportRestart() {
 
 static Sign shown; static bool redraw = true;
 
+// ------------------------------------------------------------------ settings, menus, touch
+static menu::Page page = menu::CLOSED;
+static menu::View view;
+static uint32_t pageSince = 0, lastFix = 0;
+static Calib calib;
+static bool calibrated = false;
+static TapLogic taps;
+static char unit[5];
+
+static bool gpsNow() { return lastFix && millis() - lastFix < 3000; }
+static bool flipped() { return (way & 1) != (prefs.getInt("calway", 0) & 1); }
+
+static void setBacklight() {
+  static float elevation = -1; static bool known = false; static uint8_t last = 0;      // until we know: dusk level
+  if (gps.fix.utcMin > 0) {
+    int lat = prefs.getInt("lat", -30), lon = prefs.getInt("lon", 150);                  // whole degrees, near enough for sunset
+    if (gpsNow()) {
+      int a = lround(gps.fix.lat / 1e6), b = lround(gps.fix.lon / 1e6);
+      if (a != lat || b != lon) { prefs.putInt("lat", lat = a); prefs.putInt("lon", lon = b); }
+    }
+    elevation = sunElevation(lat, lon, gps.fix.utcMin); known = true;
+  }
+  (void)known;
+  uint8_t want = backlight(view.bright, elevation);
+  if (want == last) return;
+  if (last && page != menu::BRIGHT) want = last + (want > last ? (want - last + 7) / 8 : -((last - want + 7) / 8));   // ease towards it
+  last = want; tft.setBrightness(want);
+}
+static void loadSettings() {
+  view.bright = prefs.getInt("bright", 3); view.margin = prefs.getInt("margin", 2); view.advanced = prefs.getBool("adv", false);
+  logging = prefs.getBool("log", false);
+  if (prefs.getBool("wifiset", false)) { updater::ssid = prefs.getString("ssid", ""); updater::pass = prefs.getString("wpass", ""); }
+  calibrated = prefs.getBytes("calib", &calib, sizeof calib) == sizeof calib && prefs.getInt("calway", 0) / 2 == way / 2;
+  uint64_t id = ESP.getEfuseMac(); snprintf(unit, sizeof unit, "%02X%02X", (unsigned)(id >> 32) & 255, (unsigned)(id >> 40) & 255);
+}
+static void dateText(char* out, size_t n, int32_t day) {
+  static const char* const mon[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  int y, m, d; civilFromDays(day, y, m, d); snprintf(out, n, "%d %s %d", d, mon[m - 1], y);
+}
+static int32_t mapDay() { uint32_t v = mapf.h.version; return daysFromCivil(v / 10000, v / 100 % 100, v % 100); }
+static int mapMonths() { return mapf.ok && gps.fix.utcMin > 0 ? (int)((gps.fix.utcMin / 1440 - mapDay()) / 30) : 0; }
+
+static void fillView() {
+  using namespace ui;
+  snprintf(view.wifi, sizeof view.wifi, "%s", updater::ssid.c_str()); view.log = logging;
+  view.nRows = 0; char t[40]; const uint32_t now = millis();
+  snprintf(t, sizeof t, "%s, version %s", unit, FW_VERSION); view.row("Unit", t);
+  const bool data = gps.lastOk && now - gps.lastOk < 3000;
+  if (!data) view.row("GPS", "Not responding", HOT);
+  else if (!gpsNow()) { snprintf(t, sizeof t, "Searching, %d satellites", gps.sats); view.row("GPS", t, AMBER); }
+  else { snprintf(t, sizeof t, "Good, %d sats, %d m", gps.sats, gps.metres(now)); view.row("GPS", t, GREEN); }
+  view.row("SD card", sdOk ? mapf.badReads ? "Some errors" : "Good" : "Not found", !sdOk ? HOT : mapf.badReads ? AMBER : GREEN);
+  if (mapf.ok) {
+    dateText(t, sizeof t, mapDay()); view.row("Map date", t, mapMonths() >= 6 ? AMBER : GREEN);
+    int32_t end = mapf.calendarEnd(0);
+    if (end) { dateText(t, sizeof t, end); view.row("School dates to", t, gps.fix.utcMin > 0 && gps.fix.utcMin / 1440 > end ? AMBER : WHITE); }
+  } else view.row("Map", "Missing", HOT);
+  view.row("Wi-Fi", updater::linked() ? "Connected" : updater::ssid.length() ? "Saved, not in use" : "Not set up", updater::linked() ? BLUE : WHITE);
+  using namespace updater;
+  view.row("Last map check", phase == DONE ? "Up to date" : phase == FAILED ? (*why ? why : "Skipped") : phase == IDLE ? "Not yet" : "Busy", phase == DONE ? GREEN : phase == FAILED ? AMBER : WHITE);
+  snprintf(t, sizeof t, "%lu h %02lu min", (unsigned long)now / 3600000, (unsigned long)now / 60000 % 60); view.row("Running for", t);
+  view.row("Last start", crash::why(), crash::abnormal() ? AMBER : WHITE);
+  snprintf(t, sizeof t, "%d", (int)analogRead(LIGHT_PIN)); view.row("Light reading", t);
+}
+static void open(menu::Page p) {
+  if (page == menu::PHONE && p != menu::PHONE) { portal::end(); crash::net(0); }
+  page = p; pageSince = millis();
+  if (p == menu::CLOSED) { tft.fillScreen(0); redraw = true; return; }
+  fillView(); menu::draw(tft, p, view);
+}
+static void turnTo(int w) { way = w; prefs.putInt("way", way); tft.setRotation(order[way]); calibrated = calibrated && prefs.getInt("calway", 0) / 2 == way / 2; }
+
+// Three crosses, then a fourth to check. Gives up after 30 s without a touch.
+static void calibrate() {
+  static const float at[4][2] = {{30, 40}, {210, 60}, {110, 290}, {180, 220}};
+  float raw[4][2]; Calib c;
+  for (int i = 0; i < 4; i++) {
+    tft.fillScreen(0);
+    ui::label(tft, "Touch the centre", 140, ui::WHITE, ui::BLACK); ui::label(tft, "of the cross", 162, ui::WHITE, ui::BLACK);
+    tft.drawFastHLine(at[i][0] - 14, at[i][1], 29, ui::AMBER); tft.drawFastVLine(at[i][0], at[i][1] - 14, 29, ui::AMBER);
+    TapLogic t; float x = 0, y = 0; uint32_t start = millis();
+    for (;;) {
+      bool d = touch::raw(x, y); delay(10);
+      if (t.update(d, x, y, millis()) == TAP_SHORT) break;
+      if (millis() - start > 30000) { open(menu::CLOSED); return; }
+    }
+    raw[i][0] = t.x; raw[i][1] = t.y; delay(150);
+  }
+  int x = 0, y = 0; bool good = c.solve(raw, at);
+  if (good) { c.apply(raw[3][0], raw[3][1], false, x, y); good = hypotf(x - at[3][0], y - at[3][1]) < 25; }
+  Serial.printf("touch calibration %s, check point off by %d,%d\n", good ? "ok" : "REJECTED", (int)(x - at[3][0]), (int)(y - at[3][1]));
+  if (good) { calib = c; calibrated = true; prefs.putBytes("calib", &calib, sizeof calib); prefs.putInt("calway", way); }
+  ui::message(tft, good ? "Touch is set" : "Not quite", good ? "Tap the sign for the menu" : "Touch the screen to try again");
+  delay(1800); open(menu::CLOSED);
+}
+
+static void startPhoneSetup() {
+  if (updater::busy()) { snprintf(view.note, sizeof view.note, "Busy. Try again in a minute."); open(menu::WIFI); view.note[0] = 0; return; }
+  ui::message(tft, "One moment", "Looking for networks"); crash::net(5);
+  portal::begin(unit);
+  strcpy(view.apName, portal::name); strcpy(view.apPass, portal::pass);
+  open(menu::PHONE);
+}
+static void act(menu::Action a) {
+  using namespace menu;
+  switch (a) {
+    case CLOSE: open(CLOSED); break;
+    case BACK: open(page == STATUS ? CLOSED : page == PHONE ? WIFI : MAIN); break;
+    case GO_BRIGHT: open(BRIGHT); break;
+    case GO_WIFI: open(WIFI); break;
+    case GO_STATUS: open(STATUS); break;
+    case GO_ADVANCED: open(ADVANCED); break;
+    case FLIP: turnTo(way ^ 1); open(MAIN); break;
+    case BRIGHTER: case DARKER: view.bright = constrain(view.bright + (a == BRIGHTER ? 1 : -1), 1, 5); prefs.putInt("bright", view.bright); setBacklight(); open(BRIGHT); break;
+    case PHONE_SETUP: startPhoneSetup(); break;
+    case CHECK_MAP:
+      snprintf(view.note, sizeof view.note, !updater::ssid.length() ? "Set up Wi-Fi first" : !sdOk ? "No SD card" : updater::busy() ? "Already checking" : "Checking: watch the bottom bar");
+      if (updater::ssid.length() && sdOk && !updater::busy()) checkForMap();
+      open(WIFI); view.note[0] = 0; break;
+    case FORGET:
+      if (updater::busy()) { snprintf(view.note, sizeof view.note, "Busy. Try again in a minute."); open(WIFI); view.note[0] = 0; break; }
+      updater::ssid = updater::pass = ""; prefs.putBool("wifiset", true); prefs.putString("ssid", ""); prefs.putString("wpass", ""); updater::wifiOff(); open(WIFI); break;
+    case LOG: logging = !logging; prefs.putBool("log", logging); if (!logging && logFile) logFile.close(); open(ADVANCED); break;
+    case MARGIN: view.margin = view.margin == 0 ? 2 : view.margin == 2 ? 5 : view.margin == 5 ? 10 : 0; prefs.putInt("margin", view.margin); open(ADVANCED); break;
+    case CALIBRATE: calibrate(); break;
+    default: break;
+  }
+}
+static void touchScreen() {
+  static uint32_t last = 0; const uint32_t now = millis();
+  const bool driving = gpsNow() && gps.fix.kmh > 8;
+  if (page != menu::CLOSED && (driving || now - pageSince > (page == menu::PHONE ? 300000u : page == menu::STATUS ? 180000u : 45000u))) open(menu::CLOSED);
+  portal::loop();
+  if (portal::done()) {
+    updater::ssid = portal::newSsid; updater::pass = portal::newPass;
+    prefs.putBool("wifiset", true); prefs.putString("ssid", updater::ssid); prefs.putString("wpass", updater::pass); prefs.putInt("net", 0);
+    open(menu::CLOSED); if (sdOk) checkForMap();
+  }
+  if (now - last < 15) return;
+  last = now;
+  float rx, ry; bool down = touch::raw(rx, ry);
+  TapEvent e = taps.update(down, rx, ry, now);
+  if (e == TAP_NONE || driving) return;                                   // menus are locked while moving
+  if (!calibrated) { if (e == TAP_SHORT) calibrate(); return; }
+  int x, y; calib.apply(taps.x, taps.y, flipped(), x, y);
+  if (page == menu::CLOSED) { if (e == TAP_SHORT) open(y > 285 ? menu::STATUS : menu::MAIN); return; }
+  menu::Action a = menu::hit(page, view, x, y);
+  if (e == TAP_HOLD) {                                                    // hold the word "Menu" to show or hide Advanced
+    if (page == menu::MAIN && a == menu::TITLE) { view.advanced = !view.advanced; prefs.putBool("adv", view.advanced); open(menu::MAIN); }
+    return;
+  }
+  act(a);
+}
+
 static void button() {
   static uint32_t down = 0;
   bool b = digitalRead(BUTTON_PIN) == LOW;
   if (b && !down) down = millis();
   if (!b && down) {
     uint32_t held = millis() - down; down = 0;
-    if (held > 1500) checkForMap();                                       // long press: check for a new map
+    if (held > 1500) { if (!portal::running) checkForMap(); }                                       // long press: check for a new map
     else if (held > 40) {                                                 // short press: next orientation
-      way = (way + 1) % 4; prefs.putInt("way", way); tft.setRotation(order[way]); tft.fillScreen(0); redraw = true;
+      turnTo((way + 1) % 4); open(menu::CLOSED);
     }
   }
 }
@@ -126,7 +288,8 @@ void setup() {
   pinMode(BUTTON_PIN, INPUT_PULLUP);
   prefs.begin("sign"); way = prefs.getInt("way", 0) & 3;
   crash::at(crash::L_SCREEN);
-  tft.init(); tft.setRotation(order[way]); tft.setBrightness(255); tft.fillScreen(0);
+  tft.init(); tft.setRotation(order[way]); loadSettings(); setBacklight(); tft.fillScreen(0);
+  touch::begin(); analogSetPinAttenuation(LIGHT_PIN, ADC_0db);
   Serial.printf("screen %dx%d\n", (int)tft.width(), (int)tft.height());
   crash::at(crash::L_SD);
   sdSpi.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
@@ -141,10 +304,10 @@ void setup() {
 }
 
 void loop() {
-  static uint32_t lastFix = 0, lastUi = 0;
+  static uint32_t lastUi = 0;
   const uint32_t now = millis();
   static bool checked = false;
-  if (!checked && now > 10000) { checked = true; if (sdOk && crash::wifiAllowed(prefs) && updater::ssid.length()) checkForMap(); }   // let everything settle first
+  if (!checked && now > 10000) { checked = true; if (sdOk && crash::wifiAllowed(prefs) && updater::ssid.length() && !portal::running) checkForMap(); }   // let everything settle first
   if (updater::finished) { updater::finished = false; crash::wifiFinished(prefs); }
   crash::at(crash::L_DATA);
   // At most one fix per pass, so a slow card can never hold up the screen. If we fall behind, skip to the newest.
@@ -168,8 +331,11 @@ void loop() {
   if (!have && matcher.sign().state != S_NOFIX) matcher.lost();
   if (updater::phase == updater::READY && !updater::busy()) { crash::at(crash::L_SWAP); swapMap(); }
   button();
+  touchScreen();
+  static uint32_t lastLight = 0; if (now - lastLight > 250) { lastLight = now; setBacklight(); }
 
   crash::at(crash::L_IDLE);
+  if (page != menu::CLOSED) { delay(2); return; }
   if (now - lastUi < 100 && !redraw) { delay(2); return; }
   crash::at(crash::L_DRAW);
   lastUi = now;
@@ -177,7 +343,7 @@ void loop() {
   if (!have && !mapf.ok) s.state = S_NOMAP;
   if (redraw || !s.same(shown)) { ui::sign(tft, s); shown = s; }
   static int lastV = -2, lastOver = -1; int v = have ? (int)(gps.fix.kmh + .5f) : -1, lim = s.state == S_OK ? s.limit : 0;
-  if (redraw || v != lastV || lim != lastOver) { ui::speed(tft, have, gps.fix.kmh, lim); lastV = v; lastOver = lim; }
+  if (redraw || v != lastV || lim != lastOver) { ui::speed(tft, have, gps.fix.kmh, lim, view.margin); lastV = v; lastOver = lim; }
   static uint16_t lastCorner = 1; uint16_t c = s.school ? ((now / 500) & 1 ? ui::AMBER : ui::BLACK) : 0;
   if (s.school && (redraw || c != lastCorner)) { ui::corners(tft, c); lastCorner = c; }
   // off once we are really moving, or once the access point has gone
@@ -189,8 +355,8 @@ void loop() {
   b.data = gps.lastOk && now - gps.lastOk < 3000; b.fix = have; b.sats = gps.sats; b.metres = gps.metres(now);
   b.wifi = updater::linked() ? ui::WIFI_YES : updater::phase == updater::CONNECTING ? ui::WIFI_JOINING : ui::WIFI_NO;
   b.map = updater::phase == updater::DOWNLOADING ? ui::MAP_LOADING : !mapf.ok ? ui::MAP_NONE : s.calUnknown || updater::phase == updater::FAILED ? ui::MAP_WARN
-        : updater::phase == updater::DONE ? ui::MAP_CURRENT : ui::MAP_LOADED;
-  b.percent = b.map == ui::MAP_LOADING ? updater::percent : 0;
+        : mapMonths() >= 6 ? ui::MAP_OLD : updater::phase == updater::DONE ? ui::MAP_CURRENT : ui::MAP_LOADED;
+  b.percent = b.map == ui::MAP_LOADING ? updater::percent : b.map == ui::MAP_OLD ? mapMonths() : 0;
   if (redraw || !(b == lastBar)) { ui::bar(tft, b); lastBar = b; }
   static uint32_t lastBad = 0; if (mapf.badReads != lastBad) { lastBad = mapf.badReads; Serial.printf("card misread, %lu so far\n", (unsigned long)lastBad); }
   redraw = false;

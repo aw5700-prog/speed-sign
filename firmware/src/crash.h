@@ -14,7 +14,7 @@ static esp_reset_reason_t reason;
 
 static const char* const LOOP[] = {"start", "screen", "SD card", "map", "GPS setup", "GPS data", "matching", "drive log", "map swap", "drawing", "idle"};
 enum { L_START, L_SCREEN, L_SD, L_MAP, L_GPS, L_DATA, L_MATCH, L_LOG, L_SWAP, L_DRAW, L_IDLE };
-static const char* const NET[] = {"off", "joining Wi-Fi", "checking map", "downloading", "stopping Wi-Fi"};
+static const char* const NET[] = {"off", "joining Wi-Fi", "checking map", "downloading", "stopping Wi-Fi", "phone setup"};
 static void at(uint32_t s) { now.loopStage = s; now.upMs = millis(); }
 static void net(uint32_t s) { now.netStage = s; }
 
@@ -33,7 +33,7 @@ static const char* why() {
 }
 static bool abnormal() { return reason != ESP_RST_POWERON && reason != ESP_RST_EXT; }
 static const char* loopName() { return valid && last.loopStage <= L_IDLE ? LOOP[last.loopStage] : "?"; }
-static const char* netName() { return valid && last.netStage <= 4 ? NET[last.netStage] : "?"; }
+static const char* netName() { return valid && last.netStage <= 5 ? NET[last.netStage] : "?"; }
 static void begin() {
   reason = esp_reset_reason();
   valid = now.magic == 0x51675369;

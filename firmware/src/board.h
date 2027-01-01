@@ -27,6 +27,11 @@
 #define SD_MISO 19
 #define SD_MOSI 23
 #define SD_CS 5
+#define TOUCH_CLK 25
+#define TOUCH_MOSI 32
+#define TOUCH_MISO 39
+#define TOUCH_CS 33
+#define LIGHT_PIN 34             // light sensor on the front
 #define BUTTON_PIN 0             // BOOT
 
 class Display : public lgfx::LGFX_Device {

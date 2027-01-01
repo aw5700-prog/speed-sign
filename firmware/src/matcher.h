@@ -78,7 +78,7 @@ class Matcher {
       int32_t day = (int32_t)(loc / 1440); int mn = (int)(loc % 1440);
       if (!((mn >= z.t[0] && mn < z.t[1]) || (mn >= z.t[2] && mn < z.t[3]))) continue;
       int sd = m.schoolDay(z.cal, day);
-      if (sd < 0) { s.calUnknown = true; sd = weekday(day) < 5; }          // out of calendar: assume weekdays count
+      if (sd < 0) { s.calUnknown = true; if (weekday(day) < 5) s.caution = true; continue; }   // calendar has run out: warn, do not guess
       if (sd && (!s.limit || r.speed <= s.limit)) { s.limit = r.speed; s.school = true; s.state = S_OK; s.variable = s.assumed = false; }
     }
   }

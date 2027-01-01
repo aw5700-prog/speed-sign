@@ -1,7 +1,8 @@
-# Copy to the top folder of the SD card as config.txt. Keep it off GitHub.
+# Optional. Copy to the top folder of the SD card as config.txt. Keep it off GitHub.
+# Settings made on the screen win over this file.
 ssid=YourWiFi
 password=YourPassword
-# your GitHub name / repository name (must be public)
-repo=yourname/speed-sign
+# where maps come from: leave out unless you build your own
+#repo=yourname/speed-sign
 # 1 = save a drive log in /log
-log=1
+log=0

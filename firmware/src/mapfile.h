@@ -91,12 +91,26 @@ struct MapFile {
     if (!((known >> (i & 7)) & 1)) return -1;
     return (on >> (i & 7)) & 1;
   }
+  // Last date this school calendar covers, in days since 1970; 0 if none
+  int32_t calendarEnd(uint8_t cal) {
+    uint32_t nb = (h.calDays + 7) / 8; uint8_t b;
+    if (!ok || cal >= h.nCal) return 0;
+    for (int i = nb - 1; i >= 0; i--) {
+      if (!rd->readAt(h.calOff + cal * 2 * nb + nb + i, &b, 1)) return 0;
+      for (int k = 7; k >= 0; k--) if ((b >> k) & 1) return h.calBase + i * 8 + k;
+    }
+    return 0;
+  }
 };
 
 // ---------------------------------------------------------------- local time
 static int32_t daysFromCivil(int y, int m, int d) {
   y -= m <= 2; int era = y / 400; unsigned yoe = y - era * 400, doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
   return era * 146097 + (int)(yoe * 365 + yoe / 4 - yoe / 100 + doy) - 719468;
+}
+static void civilFromDays(int32_t z, int& y, int& m, int& d) {
+  z += 719468; int era = z / 146097; unsigned doe = z - era * 146097, yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365, doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+  d = doy - (153 * mp + 2) / 5 + 1; m = mp < 10 ? mp + 3 : mp - 9; y = yoe + era * 400 + (m <= 2);
 }
 static int weekday(int32_t day) { return (int)((day + 3) % 7); }            // 0 = Monday
 static int32_t firstSunday(int y, int m) { int32_t d = daysFromCivil(y, m, 1); return d + (6 - weekday(d)); }

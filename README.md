@@ -11,15 +11,15 @@ updates its own map over Wi-Fi.
 |---|---|
 | Red ring | Limit from the map |
 | 40, "SCHOOL", flashing amber corners | School zone in force now |
-| "SCHOOL?", steady amber corners | Zone that applies when children are present, or the clock is not set yet |
+| "SCHOOL?", steady amber corners | Check the sign: a zone for when children are present, the clock is not set yet, or the school calendar has run out |
 | Grey ring, "DEFAULT" | OpenStreetMap has no limit for this street, so 50 is assumed |
 | "VARIABLE" | Electronic signs: the number may be wrong |
 | Dashes | No limit known, or unsure which road you are on |
-| Red speed | More than 2 km/h over |
+| Red speed | More than 2 km/h over (adjustable) |
 
 **Status bar**, left to right: satellites in use; likely position error in metres; map; Wi-Fi.
 `MAP` is green when checked against GitHub since starting, grey when loaded but not checked, blue with a percentage while
-downloading, amber if the last check failed or the school calendar has run out. The Wi-Fi fan is blue when connected, amber
+downloading, amber if the last check failed, and amber with its age once it is 6 months old. The Wi-Fi fan is blue when connected, amber
 while joining. Wi-Fi turns off once you have been driving for a few seconds.
 
 ## Coverage
@@ -44,8 +44,20 @@ while joining. Wi-Fi turns off once you have been driving for a few seconds.
 | VCC | **3.3 V**, not 5 V |
 | GND | GND |
 
-**BOOT button:** short press turns the picture, and it remembers. Hold for 2 seconds to check for a new map.
-It also checks about 10 seconds after every start.
+## Menus
+
+![Menus](docs/menus.png)
+
+The first touch runs a short calibration. After that, when parked, tap the sign for the menu or the status bar for the
+status page. Menus are locked above 8 km/h.
+
+- **Wi-Fi, Set up with phone:** scan the code with a phone, pick your network and type its password. No app needed.
+- **Brightness:** the screen dims itself at dusk, using the time and position from GPS. This sets the overall level.
+- **Advanced:** hold the word "Menu" for 3 seconds to show or hide it. It has the drive log, the speed at which the number
+  turns red, and touch calibration.
+
+The BOOT button still works without touch: short press turns the picture, holding it for 2 seconds checks for a new map.
+The sign also checks about 10 seconds after every start.
 
 ## If it restarts
 
@@ -55,11 +67,11 @@ check was running at the time, it is skipped on that start. `LOW VOLTAGE` means 
 ## Once a year
 
 Add the new school terms to `builder/calendars.json`. The Map workflow warns when they are about to run out, and the
-sign then treats every weekday as a school day.
+sign then shows school zones as a caution ("SCHOOL?") instead of switching them on.
 
 ## Drive logs
 
-With `log=1` each drive is saved to `/log` on the card, including where you went. Keep them off GitHub.
+Drive logs are off unless you turn them on under Advanced, or put `log=1` in `config.txt`. Each drive is saved to `/log` on the card, including where you went. Keep them off GitHub.
 
 ## How it is laid out
 

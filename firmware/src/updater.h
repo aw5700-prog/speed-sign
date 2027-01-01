@@ -16,7 +16,7 @@ static volatile Phase phase = IDLE;
 static volatile int percent = 0;
 static volatile bool finished = false;
 static const char* volatile why = "";
-static String ssid, pass, repo;
+static String ssid, pass, repo = "aw5700-prog/speed-sign";
 static uint32_t haveVersion = 0;
 static TaskHandle_t task = nullptr;
 

@@ -2,6 +2,8 @@
 #include <cstdio>
 #include <string>
 #include "../firmware/src/nmea.h"
+#include "../firmware/src/sun.h"
+#include "../firmware/src/touch.h"
 struct FileReader : Reader {
   FILE* f; uint32_t n; FileReader(const char* p) { f = fopen(p, "rb"); fseek(f, 0, SEEK_END); n = ftell(f); }
   bool readAt(uint32_t o, void* d, uint32_t k) override { return !fseek(f, o, SEEK_SET) && fread(d, 1, k, f) == k; }
@@ -31,7 +33,7 @@ int main(int, char** v) {
   M.reset(); s = drive(M, -28.9000, 153.4005, 90, 50, utc(2027, 6, 13, 22, 30)); CHECK(s.limit == 60, "King's Birthday %d", s.limit);
   M.reset(); s = drive(M, -28.9000, 153.4005, 90, 50, utc(2027, 6, 14, 22, 30)); CHECK(s.limit == 40, "winter AEST 8:30 %d", s.limit);
   M.reset(); s = drive(M, -28.9000, 153.4005, 90, 50, utc(2027, 2, 12, 21, 30)); CHECK(s.limit == 60, "Saturday %d", s.limit);
-  M.reset(); s = drive(M, -28.9000, 153.4005, 90, 50, utc(2029, 2, 12, 21, 30), 5, 2029); CHECK(s.limit == 40 && s.calUnknown, "past calendar %d", s.limit);
+  M.reset(); s = drive(M, -28.9000, 153.4005, 90, 50, utc(2029, 2, 12, 21, 30), 5, 2029); CHECK(s.limit == 60 && s.caution && s.calUnknown && !s.school, "past calendar %d", s.limit);
   M.reset(); s = drive(M, -28.9000, 153.4005, 90, 50, 0); CHECK(s.limit == 60 && s.caution, "no clock %d", s.limit);
   // crossing a side street must not change the sign
   M.reset(); drive(M, -28.9, 153.4005, 90, 60, NOON); int flips = 0;
@@ -68,6 +70,19 @@ int main(int, char** v) {
       int32_t la = -45000000 + (int32_t)(e[0] / 4600) * 10000 + 5000, lo = 110000000 + (int32_t)(e[0] % 4600) * 10000 + 5000;
       if (!m.load(la, lo) || m.nRecs != (int)e[2]) bad++; if (m.load(la + 5000000, lo)) bad++; }
     CHECK(!bad, "%u of %u cells not found", bad, n); }
+  { int y, mo, d; civilFromDays(m.calendarEnd(0), y, mo, d); CHECK(y == 2028 && mo == 1 && d == 28, "calendar end %d-%d-%d", y, mo, d);
+    for (int32_t k = 15000; k < 40000; k += 7) { civilFromDays(k, y, mo, d); CHECK(daysFromCivil(y, mo, d) == k, "date %d", k); } }
+  // sun: Ballina area, 1 Jan 2027. Published-style times: up about 5:55, down about 19:45 AEDT; noon near 84 degrees
+  { float up = sunElevation(-29, 153, utc(2026, 12, 31, 18, 55)), dn = sunElevation(-29, 153, utc(2027, 1, 1, 8, 45)), noon = sunElevation(-29, 153, utc(2027, 1, 1, 1, 50)), mid = sunElevation(-29, 153, utc(2027, 1, 1, 14, 0));
+    CHECK(fabsf(up) < 2.5f && fabsf(dn) < 2.5f && noon > 82 && mid < -30, "sun %.1f %.1f %.1f %.1f", up, dn, noon, mid);
+    CHECK(backlight(3, 40) == 255 && backlight(3, -20) == 30 && backlight(3, 0) > 60 && backlight(3, 0) < 200 && backlight(1, -20) >= 5, "backlight"); }
+  // touch: a rotated, mirrored, offset panel must calibrate; taps, holds and bounce
+  { auto R = [](float x, float y, float* o) { o[0] = 3800 - y * 11; o[1] = 350 + x * 14; }; float px[3][2] = {{30, 40}, {210, 60}, {110, 290}}, rw[3][2], q[2]; for (int i = 0; i < 3; i++) R(px[i][0], px[i][1], rw[i]);
+    Calib c; int x, y; CHECK(c.solve(rw, px), "calibration"); R(180, 220, q); c.apply(q[0], q[1], false, x, y); CHECK(x == 180 && y == 220, "touch %d %d", x, y); c.apply(q[0], q[1], true, x, y); CHECK(x == 59 && y == 99, "flipped touch");
+    float same[3][2] = {{1, 1}, {1, 1}, {1, 1}}; CHECK(!c.solve(same, px), "bad calibration accepted");
+    TapLogic t; int shorts = 0, holds = 0; auto run = [&](uint32_t a, uint32_t b, bool d) { for (; a < b; a += 15) { TapEvent e = t.update(d, 5, 6, a); shorts += e == TAP_SHORT; holds += e == TAP_HOLD; } };
+    run(1000, 1200, true); run(1200, 1230, false); run(1230, 1300, true); run(1300, 1500, false); CHECK(shorts == 1 && !holds, "tap with bounce %d %d", shorts, holds);
+    run(2000, 6000, true); run(6000, 6200, false); CHECK(shorts == 1 && holds == 1, "hold %d %d", shorts, holds); }
   // NMEA
   Gps g; bool got = false; auto send = [&](std::string b) { uint8_t c = 0; for (char x : b) c ^= x; char t[8]; sprintf(t, "*%02X\r\n", c); got = false; for (char x : "$" + b + t) if (x) got |= g.feed(x, 5); };
   send("GNGGA,203000.00,2854.00000,S,15324.03000,E,1,11,1.10,13.5,M,,M,,"); send("GNRMC,203000.00,A,2854.00000,S,15324.03000,E,32.397,90.0,311226,,,A,V");
