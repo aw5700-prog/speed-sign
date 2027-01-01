@@ -9,6 +9,8 @@ fe = [F("Ordinary Permanent", 60, [[153.39, -28.9], [153.42, -28.9]]), F("School
       F("Ordinary Permanent", 100, [[153.39, -28.91], [153.42, -28.91]], "One Way"), F("Ordinary Permanent", 80, [[153.42, -28.91013], [153.39, -28.91013]], "One Way"),
       F("Ordinary Permanent", 70, [[153.39, -28.91995], [153.42, -28.91995]]), F("Ordinary Permanent", 50, [[153.39, -28.92015], [153.42, -28.92015]]),
       F("Ordinary Permanent", 110, [[153.39, -28.93], [153.60, -28.93]]), F("Wet Weather", 90, [[153.39, -28.93], [153.60, -28.93]])]
+# a long diagonal road: a few thousand cells, so the index search is exercised
+fe.append(F("Ordinary Permanent", 100, [[142.0, -36.0], [150.0, -30.0]]))
 json.dump({"type": "FeatureCollection", "features": fe}, open(f"{out}/nsw.geojson", "w"))
 with zipfile.ZipFile(f"{out}/schools.zip", "w") as z:
     z.writestr("SchoolZones.json", json.dumps([{"generated": "x"}, {"SZ_SPEED": "40 km/h", "START_TIME_AM": "8:00 AM", "END_TIME_AM": "9:30 AM", "START_TIME_PM": "2:30 PM",

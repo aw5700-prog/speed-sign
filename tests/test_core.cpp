@@ -63,6 +63,11 @@ int main(int, char** v) {
   CHECK(localMinutes(utc(2027, 4, 3, 16, 0), 2027, 0) == utc(2027, 4, 4, 2, 0), "after DST end");
   CHECK(localMinutes(utc(2027, 10, 2, 16, 0), 2027, 0) == utc(2027, 10, 3, 3, 0), "DST start");
   CHECK(localMinutes(utc(2026, 12, 31, 20, 0), 2026, 0) == utc(2027, 1, 1, 7, 0), "New Year");
+  // every cell in the index can be found, and its neighbours that are not in it are not
+  { uint32_t n = m.h.nCells, bad = 0; for (uint32_t i = 0; i < n; i++) { uint32_t e[3]; r.readAt(m.h.indexOff + i * 12, e, 12);
+      int32_t la = -45000000 + (int32_t)(e[0] / 4600) * 10000 + 5000, lo = 110000000 + (int32_t)(e[0] % 4600) * 10000 + 5000;
+      if (!m.load(la, lo) || m.nRecs != (int)e[2]) bad++; if (m.load(la + 5000000, lo)) bad++; }
+    CHECK(!bad, "%u of %u cells not found", bad, n); }
   // NMEA
   Gps g; bool got = false; auto send = [&](std::string b) { uint8_t c = 0; for (char x : b) c ^= x; char t[8]; sprintf(t, "*%02X\r\n", c); got = false; for (char x : "$" + b + t) if (x) got |= g.feed(x, 5); };
   send("GNGGA,203000.00,2854.00000,S,15324.03000,E,1,11,1.10,13.5,M,,M,,"); send("GNRMC,203000.00,A,2854.00000,S,15324.03000,E,32.397,90.0,311226,,,A,V");

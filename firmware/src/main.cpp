@@ -146,8 +146,21 @@ void loop() {
   if (!checked && now > 10000) { checked = true; if (sdOk && crash::wifiAllowed(prefs) && updater::ssid.length()) checkForMap(); }   // let everything settle first
   if (updater::finished) { updater::finished = false; crash::wifiFinished(prefs); }
   crash::at(crash::L_DATA);
+  // At most one fix per pass, so a slow card can never hold up the screen. If we fall behind, skip to the newest.
   while (Serial2.available()) {
-    if (gps.feed((char)Serial2.read(), millis())) { lastFix = gps.fix.ms; matcher.update(gps.fix); logFix(gps.fix, matcher.sign()); }
+    if (!gps.feed((char)Serial2.read(), millis())) continue;
+    lastFix = gps.fix.ms;
+    if (Serial2.available() > 300) continue;
+    uint32_t t0 = millis(), r0 = mapf.reads;
+    crash::at(crash::L_MATCH); matcher.update(gps.fix);
+    uint32_t t1 = millis();
+    crash::at(crash::L_LOG); logFix(gps.fix, matcher.sign());
+    uint32_t t2 = millis();
+    static bool first = true;
+    if (first || t2 - t0 > 150) Serial.printf("%s: match %lu ms (%lu card reads, %d lines), log %lu ms\n", first ? "first fix" : "slow", (unsigned long)(t1 - t0),
+                                              (unsigned long)(mapf.reads - r0), mapf.nRecs, (unsigned long)(t2 - t1));
+    first = false;
+    break;
   }
   const bool have = lastFix && now - lastFix < 3000;
   if (!have && matcher.sign().state != S_NOFIX) matcher.lost();
@@ -155,7 +168,7 @@ void loop() {
   button();
 
   crash::at(crash::L_IDLE);
-  if (now - lastUi < 100 && !redraw) return;
+  if (now - lastUi < 100 && !redraw) { delay(2); return; }
   crash::at(crash::L_DRAW);
   lastUi = now;
   Sign s = matcher.sign();

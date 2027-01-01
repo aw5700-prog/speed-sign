@@ -91,7 +91,11 @@ static const char* run() {
   return nullptr;
 }
 static void body(void*) {
+  // Checking GitHub's certificates is several seconds of solid maths. Without this the watchdog takes it for a hang
+  // and restarts the chip. Wi-Fi and the sign itself are unaffected: they outrank this task or run on the other core.
+  disableCore0WDT();
   const char* e = run();
+  enableCore0WDT();
   Serial.printf("update task: %u bytes of stack unused, %u heap free\n", (unsigned)uxTaskGetStackHighWaterMark(nullptr), (unsigned)ESP.getFreeHeap());
   crash::net(4);
   WiFi.disconnect(true); WiFi.mode(WIFI_OFF);

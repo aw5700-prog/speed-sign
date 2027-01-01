@@ -24,14 +24,19 @@ struct Reader {   // SD card on the sign, a plain file in the tests
 struct MapFile {
   Reader* rd = nullptr; MapHeader h; bool ok = false;
   Rec* recs = nullptr; int nRecs = 0; uint32_t cellKey = 0xFFFFFFFF; int32_t cy = 0, cx = 0;
+  // Keys met in the first steps of the search are remembered, and the last steps read one block, because every
+  // jump around a large file on an SD card is slow.
+  static const int MEMO = 1023, BLOCK = 64;
+  uint32_t memo[MEMO]; uint32_t blk[BLOCK * 3]; uint32_t reads = 0;
 
   bool open(Reader* r) {
-    ok = false; nRecs = 0; cellKey = 0xFFFFFFFF; rd = r;
+    ok = false; nRecs = 0; cellKey = 0xFFFFFFFF; rd = r; memset(memo, 0xFF, sizeof memo);
     if (!r || !r->readAt(0, &h, sizeof h) || memcmp(h.magic, "SPDMAP1", 8)) return false;
     if (h.size != r->size() || h.nSched > MAX_SCHED) return false;
     if (!recs) recs = new Rec[MAX_RECS];
     return ok = true;
   }
+  bool fail() { cellKey = 0xFFFFFFFF; nRecs = 0; return false; }
   // Load the cell under this position. Each cell carries a 70 m margin, so one is enough.
   bool load(int32_t lat, int32_t lon) {
     if (!ok) return false;
@@ -40,16 +45,25 @@ struct MapFile {
     uint32_t key = (uint32_t)r * 4600 + c;
     if (key == cellKey) return nRecs > 0;
     cy = -45000000 + r * 10000 + 5000; cx = 110000000 + c * 10000 + 5000;
-    uint32_t lo = 0, hi = h.nCells, e[3];
+    uint32_t lo = 0, hi = h.nCells, node = 0;
     nRecs = 0;
-    while (lo < hi) {
-      uint32_t mid = (lo + hi) / 2;
-      if (!rd->readAt(h.indexOff + mid * 12, e, 12)) { cellKey = 0xFFFFFFFF; return false; }
-      if (e[0] == key) {
-        if (e[2] > (uint32_t)MAX_RECS || !rd->readAt(e[1], recs, e[2] * 12)) { cellKey = 0xFFFFFFFF; return false; }
-        nRecs = e[2]; break;
+    while (hi - lo > (uint32_t)BLOCK) {
+      uint32_t mid = (lo + hi) / 2, k = node < (uint32_t)MEMO ? memo[node] : 0xFFFFFFFF;
+      if (k == 0xFFFFFFFF) {
+        reads++;
+        if (!rd->readAt(h.indexOff + mid * 12, &k, 4)) return fail();
+        if (node < (uint32_t)MEMO) memo[node] = k;
       }
-      if (e[0] < key) lo = mid + 1; else hi = mid;
+      if (k <= key) { lo = mid; node = node * 2 + 2; } else { hi = mid; node = node * 2 + 1; }
+    }
+    reads++;
+    if (!rd->readAt(h.indexOff + lo * 12, blk, (hi - lo) * 12)) return fail();
+    for (uint32_t i = 0; i < hi - lo; i++) {
+      const uint32_t* e = blk + i * 3;
+      if (e[0] != key) continue;
+      reads++;
+      if (e[2] > (uint32_t)MAX_RECS || !rd->readAt(e[1], recs, e[2] * 12)) return fail();
+      nRecs = e[2]; break;
     }
     cellKey = key;
     return nRecs > 0;
